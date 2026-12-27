@@ -3,6 +3,15 @@
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 <p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
+> **This is a fork.** It is [Smooth](https://github.com/fursonek/smooth) 0.6.0 by fursonek, changed in December 2026:
+> - the pill can stand on its own at the top of the screen while the bar stays at the bottom. This is the work of
+>   [kutsaltotem](https://github.com/kutsaltotem), from [pull request #726](https://github.com/fursonek/smooth/pull/726),
+>   which is not part of the original yet;
+> - looking for new versions is off from the start, because updates come from the original and would replace this one.
+>
+> There is no ready-made download here: build it with `cargo build --release`. The download links below lead to the original.
+> To get the pill at the top, set `pill = "top"` and `pill_shape = "island"` under `[bar]` in `config.toml`.
+
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
 Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
@@ -130,7 +139,7 @@ Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
 **Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
 it. Smooth is back within a second or two, with the timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
+again. Nothing is installed without that click, and *Settings → About* has a switch for looking, which is off in this fork.
 
 ## What it costs
 
@@ -150,8 +159,8 @@ time at rest comes from reading the load for the islands every two seconds, and 
 
 ## Privacy
 
-There is no telemetry and no account. One thing is on from the start, and can be switched off under *Settings → About*: a few times a
-day Smooth asks GitHub whether there is a new version. GitHub sees what it sees of every visitor, an address and the name of the program. Everything
+There is no telemetry and no account. In this fork, looking for new versions is off from the start. If you switch it on under
+*Settings → About*, Smooth asks GitHub a few times a day whether there is a new version. GitHub sees what it sees of every visitor, an address and the name of the program. Everything
 else talks to the network only once you switch it on:
 
 | | |

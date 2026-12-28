@@ -391,6 +391,10 @@ impl Overlay {
                     };
                     hang(st, *i, &what, &s, motion.bloom())?;
                     s.update(&cx, &what, *r, dirty, spring)?;
+                    if std::mem::take(&mut s.news) && *i == Island::Pill && st.cfg.bar.pill_apart() && st.cfg.bar.pill_sheen && !motion.reduced && !views::bar::bare(st) {
+                        s.glass.sheen(Duration::from_millis(1100))?;
+                    }
+                    s.glass.glow(&self.style, views::glow(st, &what), motion.bloom() * 2)?;
                     if opens || held {
                         s.glass.lift(0.0, motion.feedback())?;
                         // Panels lie above the other islands.
@@ -407,6 +411,7 @@ impl Overlay {
                 None => {
                     let s = Surface::new(&cx, &self.style, size, &what, *r, foot(st.cfg.bar.edge_of(*i)))?;
                     hang(st, *i, &what, &s, Duration::ZERO)?;
+                    s.glass.glow(&self.style, views::glow(st, &what), Duration::ZERO)?;
                     let c = Carrier::new(&self.gfx, &s.glass)?;
                     self.bars.Children()?.InsertAtTop(&c.visual)?;
                     if first || !self.side.shows(*i) {

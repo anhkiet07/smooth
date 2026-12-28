@@ -107,8 +107,20 @@ pub struct Glass {
     /// Its upper edge is the edge of the screen: square corners, and it does not leave it.
     joined: Cell<bool>,
     veiled: Cell<bool>,
+    /// Coloured light around it, once there has been any.
+    aura: RefCell<Option<Aura>>,
+    gleam: RefCell<Option<SpriteVisual>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
+}
+
+/// Light in one colour: a soft one around the glass and a fine one along its edge.
+struct Aura {
+    halo: SpriteVisual,
+    mask: CompositionMaskBrush,
+    edge: ShapeVisual,
+    color: CompositionColorBrush,
+    now: Option<Color>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -186,6 +198,8 @@ impl Glass {
             fade_until: Cell::new(None),
             joined: Cell::new(false),
             veiled: Cell::new(false),
+            aura: RefCell::new(None),
+            gleam: RefCell::new(None),
             frost: RefCell::new(None),
         })
     }
@@ -263,12 +277,116 @@ impl Glass {
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;
         self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
-        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)?;
+        match &*self.aura.borrow() {
+            Some(a) => self.spread(a, s),
+            None => Ok(()),
+        }
+    }
+
+    /// Let the light around it fall off the way the shadow does.
+    fn spread(&self, a: &Aura, s: &GlassStyle) -> Result<()> {
+        let r = s.shadow_reach;
+        a.mask.SetMask(&s.shadow)?;
+        a.halo.StartAnimation(h!("Offset"), &self.expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r}, 0)")))?)?;
+        a.halo.StartAnimation(h!("Size"), &self.expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+    }
+    /// Shine in a colour, or stop.
+    pub fn glow(&self, s: &GlassStyle, col: Option<Color>, time: Duration) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let mut aura = self.aura.borrow_mut();
+        if aura.is_none() {
+            let Some(first) = col else { return Ok(()) };
+            let color = c.CreateColorBrushWithColor(ui_color(first))?;
+            let mask = c.CreateMaskBrush()?;
+            mask.SetSource(&color)?;
+            let halo = c.CreateSpriteVisual()?;
+            halo.SetBrush(&mask)?;
+            let line = c.CreateRoundedRectangleGeometry()?;
+            line.StartAnimation(h!("Offset"), &self.expr(h!("Vector2(g.px - g.w * g.ax + 0.75, g.py - g.h * g.ay - g.up * g.r + 0.75)"))?)?;
+            line.StartAnimation(h!("Size"), &self.expr(h!("Vector2(Max(g.w - 1.5, 0), Max(g.h + g.up * g.r - 1.5, 0))"))?)?;
+            line.StartAnimation(h!("CornerRadius"), &self.expr(h!("Vector2(Min(g.r, g.h / 2) - 0.75, Min(g.r, g.h / 2) - 0.75)"))?)?;
+            let shape = c.CreateSpriteShapeWithGeometry(&line)?;
+            shape.SetStrokeThickness(1.5)?;
+            shape.SetStrokeBrush(&color)?;
+            let edge = c.CreateShapeVisual()?;
+            edge.SetSize(self.rim.Size()?)?;
+            edge.Shapes()?.Append(&shape)?;
+            halo.SetOpacity(0.0)?;
+            edge.SetOpacity(0.0)?;
+            let kids = self.root.Children()?;
+            kids.InsertAbove(&halo, &self.shadow)?;
+            kids.InsertAbove(&edge, &self.rim)?;
+            let a = Aura { halo, mask, edge, color, now: None };
+            self.spread(&a, s)?;
+            *aura = Some(a);
+        }
+        let a = aura.as_mut().unwrap();
+        let was = std::mem::replace(&mut a.now, col);
+        if was == col {
+            return Ok(());
+        }
+        if let Some(col) = col {
+            if was.is_none() || time.is_zero() {
+                a.color.StopAnimation(h!("Color"))?;
+                a.color.SetColor(ui_color(col))?;
+            } else {
+                let x = c.CreateColorKeyFrameAnimation()?;
+                x.InsertKeyFrame(1.0, ui_color(col))?;
+                x.SetDuration(span(time))?;
+                a.color.StartAnimation(h!("Color"), &x)?;
+            }
+        }
+        if was.is_some() != col.is_some() {
+            let on = col.is_some() as u8 as f32;
+            fade(&a.halo, None, on * 0.6, time, Duration::ZERO)?;
+            fade(&a.edge, None, on * 0.7, time, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+    /// A band of light crosses it once, behind what is on it.
+    pub fn sheen(&self, time: Duration) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let mut gleam = self.gleam.borrow_mut();
+        if gleam.is_none() {
+            let v = c.CreateSpriteVisual()?;
+            let b = c.CreateLinearGradientBrush()?;
+            b.SetStartPoint(Vector2 { X: 0.0, Y: 0.35 })?;
+            b.SetEndPoint(Vector2 { X: 1.0, Y: 0.65 })?;
+            for (at, k) in [(0.0, 0.0), (0.5, 0.26), (1.0, 0.0)] {
+                b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(k)))?)?;
+            }
+            v.SetBrush(&b)?;
+            v.SetOpacity(0.0)?;
+            v.StartAnimation(h!("Offset.Y"), &self.expr(h!("g.py - g.h * g.ay"))?)?;
+            v.StartAnimation(h!("Size.Y"), &self.expr(h!("g.h"))?)?;
+            self.tint.Parent()?.Children()?.InsertAbove(&v, &self.tint)?;
+            *gleam = Some(v);
+        }
+        let v = gleam.as_ref().unwrap();
+        let r = self.target().rect;
+        let wide = r.h * 2.0;
+        put(v, h!("Size.X"), wide)?;
+        let x = c.CreateScalarKeyFrameAnimation()?;
+        x.InsertKeyFrame(0.0, r.x - wide)?;
+        x.InsertKeyFrameWithEasingFunction(1.0, r.right(), &c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 0.3, Y: 1.0 })?)?;
+        x.SetDuration(span(time))?;
+        v.StartAnimation(h!("Offset.X"), &x)?;
+        // Gone at the end, or it would be found there when the glass grows.
+        let o = c.CreateScalarKeyFrameAnimation()?;
+        for (at, k) in [(0.0, 1.0), (0.85, 1.0), (1.0, 0.0)] {
+            o.InsertKeyFrame(at, k)?;
+        }
+        o.SetDuration(span(time))?;
+        v.StartAnimation(h!("Opacity"), &o)
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
         self.rim.SetSize(s)?;
+        if let Some(a) = &*self.aura.borrow() {
+            a.edge.SetSize(s)?;
+        }
         self.content.Parent()?.cast::<Visual>()?.SetSize(s)
     }
 

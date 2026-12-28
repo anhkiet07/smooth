@@ -245,6 +245,12 @@ pub struct Bar {
     pub pill_mark: bool,
     /// A pill that is no more than its shape comes out by itself for messages, codes, screenshots and the volume.
     pub pill_news: bool,
+    /// A pill at the top is black, whatever the theme.
+    pub pill_black: bool,
+    /// Its edge shines in the colours of the music.
+    pub pill_glow: bool,
+    /// Light glides over it when it has something new to show.
+    pub pill_sheen: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
@@ -278,6 +284,10 @@ impl Bar {
     /// The pill has left the bar. With the bar at the top as well there is nowhere to go.
     pub fn pill_apart(&self) -> bool {
         self.pill == PillAt::Top && self.edge == Edge::Bottom
+    }
+    /// Whether it has a black of its own.
+    pub fn ink(&self) -> bool {
+        self.pill_apart() && self.pill_black
     }
     /// The shape it has where it is now.
     pub fn shape(&self) -> PillShape {
@@ -465,6 +475,9 @@ impl Default for Bar {
             pill_edge: 4.0,
             pill_mark: true,
             pill_news: true,
+            pill_black: true,
+            pill_glow: true,
+            pill_sheen: true,
             icon_size: 26.0,
             magnify: true,
             middle_click_closes: false,

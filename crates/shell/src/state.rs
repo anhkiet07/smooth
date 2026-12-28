@@ -351,6 +351,8 @@ pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
     pub pal: Palette,
+    /// For a black pill, and what opens from it.
+    pub ink: Palette,
     /// Taken from the wallpaper.
     pub accent: Color,
     /// Local time in seconds.
@@ -444,6 +446,7 @@ impl State {
         let now = os::util::local_now();
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
+            ink: Palette::ink(accent),
             cfg,
             look,
             accent,

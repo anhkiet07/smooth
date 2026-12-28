@@ -604,8 +604,14 @@ pub fn greeting(st: &State) -> String {
     }
 }
 /// The colour of the album cover, if that is wanted and there is one.
-pub fn music_color(st: &State) -> Color {
-    st.cover.as_ref().and_then(|c| c.2).filter(|_| st.cfg.look.album_colour).unwrap_or(st.pal.accent)
+pub fn music_color(st: &State, c: &Palette) -> Color {
+    st.cover.as_ref().and_then(|c| c.2).filter(|_| st.cfg.look.album_colour).unwrap_or(c.accent)
+}
+
+/// How far the song is, for a pill at the top. Not every player tells.
+pub fn song(st: &State) -> Option<f32> {
+    let t = st.track.as_ref().filter(|t| t.duration > 0.0 && st.cfg.bar.pill_apart())?;
+    Some((t.now() / t.duration).clamp(0.0, 1.0) as f32)
 }
 
 /// Where the picture of a screenshot sits in the pill.
@@ -656,10 +662,16 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Media => {
             let Some(t) = &st.track else { return };
             f.gap(8.0);
-            f.add(if low { 22.0 } else { 30.0 }, |ui, r| {
-                let r = r.center(r.w, r.w);
+            let far = song(st);
+            f.add(if low { 22.0 } else { 30.0 } + if far.is_some() { 4.0 } else { 0.0 }, |ui, r| {
+                let mut r = r.center(r.w, r.w);
+                // How far the song is, around a round cover.
+                if let Some(v) = far {
+                    ui.p.ring(r.cx(), r.cy(), r.w / 2.0 - 1.0, 2.0, v, music_color(st, &c), c.track);
+                    r = r.inset(4.0, 4.0);
+                }
                 match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, r.w * 0.3, 1.0),
+                    Some(k) => ui.p.image(&k.1, r, r.w * if far.is_some() { 0.5 } else { 0.3 }, 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
                 }
             });
@@ -681,7 +693,7 @@ fn pill(f: &mut Flow, st: &State) {
                 }
             });
             f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, if low { 14.0 } else { 20.0 }), music_color(st))));
+            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, if low { 14.0 } else { 20.0 }), music_color(st, &c))));
             f.gap(16.0);
         }
         Pill::Timer => {

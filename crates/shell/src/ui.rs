@@ -201,6 +201,10 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
         Ui { p, st, c: st.pal, out: Out::default(), ctx }
     }
+    /// With the colours of the glass it is on.
+    pub fn on(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx, c: Palette) -> Self {
+        Ui { c, ..Self::new(p, st, ctx) }
+    }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
     }

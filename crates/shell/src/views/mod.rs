@@ -130,6 +130,12 @@ pub fn change(old: &Key, new: &Key) -> Change {
     }
 }
 
+/// The volume comes and goes with every press of a key, which is no news.
+pub fn louder(old: &Key, new: &Key) -> bool {
+    let volume = format!("{:?}", Pill::Volume);
+    [old, new].iter().any(|k| k.shell == volume)
+}
+
 pub fn key(st: &State, w: &What) -> Key {
     use smooth_core::config::Island as I;
     let (shell, content) = match w {
@@ -173,6 +179,30 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
     }
+}
+
+/// The pill, or a panel it has grown into.
+pub fn on_pill(st: &State, w: &What) -> bool {
+    matches!(w, What::Island(smooth_core::config::Island::Pill)) || crate::overlay::grows_from(st, w) == Some(smooth_core::config::Island::Pill)
+}
+/// The colours of the glass something is on.
+pub fn palette(st: &State, w: &What) -> smooth_core::color::Palette {
+    if st.cfg.bar.ink() && on_pill(st, w) {
+        st.ink
+    } else {
+        st.pal
+    }
+}
+/// The light around a pill at the top while it shows music that plays.
+pub fn glow(st: &State, w: &What) -> Option<smooth_core::color::Color> {
+    let bar = &st.cfg.bar;
+    let plays = bar.pill_apart() && bar.pill_glow && st.track.as_ref().is_some_and(|t| t.playing);
+    let shows = match w {
+        What::Home => on_pill(st, w),
+        What::Island(smooth_core::config::Island::Pill) => st.pill() == Pill::Media && !bar::bare(st),
+        _ => false,
+    };
+    (plays && shows).then(|| bar::music_color(st, &palette(st, w)))
 }
 
 /// Whether one simply takes the place of the other, as colours under a moving pointer do.
@@ -242,6 +272,26 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_pill_at_the_top_is_black() {
+        use smooth_core::config::{Island, PillAt};
+        let look = smooth_platform::util::SystemLook { dark: false, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.pal = smooth_core::color::Palette::new(false, st.accent, 0.6);
+        let pill = What::Island(Island::Pill);
+        assert_eq!(palette(&st, &pill), st.pal, "in the bar it looks like the others");
+        st.cfg.bar.pill = PillAt::Top;
+        for w in [&pill, &What::Home, &What::Clips] {
+            assert_eq!(palette(&st, w), st.ink);
+        }
+        for w in [&What::Island(Island::Apps), &What::Start, &What::Settings(Page::Look)] {
+            assert_eq!(palette(&st, w), st.pal);
+        }
+        st.cfg.bar.floating_panels = true;
+        assert_eq!(palette(&st, &What::Home), st.pal, "beside the pill it is a panel like the others");
+        st.cfg.bar.pill_black = false;
+        assert_eq!(palette(&st, &pill), st.pal);
+    }
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };

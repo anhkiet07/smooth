@@ -7,6 +7,8 @@
 > - the pill can stand on its own at the top of the screen while the bar stays at the bottom. This is the work of
 >   [kutsaltotem](https://github.com/kutsaltotem), from [pull request #726](https://github.com/fursonek/smooth/pull/726),
 >   which is not part of the original yet;
+> - that pill is black with every theme, glows in the colours of the album cover while music plays, shows how far the song is
+>   around the cover, and light glides over it when it has something new. *Settings → Bar* has a switch for the black, the glow and the light;
 > - looking for new versions is off from the start, because updates come from the original and would replace this one.
 >
 > There is no ready-made download here: build it with `cargo build --release`. The download links below lead to the original.

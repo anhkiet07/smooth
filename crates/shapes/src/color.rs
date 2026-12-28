@@ -205,6 +205,13 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// For a pill that is black whatever the theme: the dark palette on almost solid black.
+    pub fn ink(accent: Color) -> Self {
+        Self { tint: (Color::BLACK.alpha(0.95), Color::BLACK.alpha(0.98)), solid: Color::BLACK, rim: Color::WHITE.alpha(0.13), ..Self::new(true, readable(accent), 0.95) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +239,14 @@ mod tests {
         assert!(!(20.0..=330.0).contains(&h), "{h}");
         assert_eq!(accent(&img(0x404040, 100)), None);
         assert_eq!(accent(&[]), None);
+    }
+    #[test]
+    fn ink_is_black_and_its_accent_can_be_seen() {
+        for accent in [0x0b1a6b, 0x4ade80, 0x222222] {
+            let p = Palette::ink(rgb(accent));
+            assert!(p.dark && p.solid == Color::BLACK && p.tint.0.a > 0.9);
+            assert!(p.accent.contrast(Color::BLACK) > 4.5, "{accent:x}");
+        }
     }
     #[test]
     fn text_is_readable_on_every_accent() {

@@ -350,13 +350,13 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 let (w, h) = ((r.w * scale).ceil() as u32, (r.h * scale).ceil() as u32);
                 let bgra = gfx.offscreen(w, h, scale, |p| {
                     p.inner(rect(0.0, 0.0, r.w, r.h), |p| {
-                        let mut ui = Ui::new(p, &st, ctx);
+                        let mut ui = Ui::on(p, &st, ctx, views::palette(&st, &what));
                         views::draw(&mut ui, &what);
                         out = ui.out;
                     });
                     if let Some((a, h)) = out.body {
                         p.clip(a);
-                        p.inner(rect(a.x, a.y, a.w, h), |p| views::body(&mut Ui::new(p, &st, ctx), &what));
+                        p.inner(rect(a.x, a.y, a.w, h), |p| views::body(&mut Ui::on(p, &st, ctx, views::palette(&st, &what)), &what));
                         p.unclip();
                     }
                 })?;
@@ -368,7 +368,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             let mut sprites = vec![];
             for (i, s) in out.sprites.iter().enumerate() {
                 let (w, h) = ((s.r.w * scale * 1.5).ceil() as u32, (s.r.h * scale * 1.5).ceil() as u32);
-                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &st.pal, &s.draw, p.area()))?;
+                let bgra = gfx.offscreen(w, h, scale * 1.5, |p| draw_sprite(p, &views::palette(&st, &what), &s.draw, p.area()))?;
                 let name = file(&format!("-{i}"));
                 os::image::save_png(&dir.join(&name), &Pixels { w, h, bgra })?;
                 sprites.push(serde_json::json!({ "key": s.key, "at": four(s.r), "file": name }));
@@ -410,39 +410,49 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+fn glass(p: &mut Painter, st: &State, w: &What, r: Rect, radius: f32) {
+    let (c, light) = (views::palette(st, w), views::glow(st, w));
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, 1.0, st.pal.rim);
+    for i in (1..=14).rev() {
+        let Some(l) = light else { break };
+        let g = i as f32 * 1.6;
+        p.fill(rect(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, l.alpha(0.03));
+    }
+    p.fill_gradient(r, radius, &[(0.0, c.tint.0), (1.0, c.tint.1)], false);
+    p.stroke(r, radius, 1.0, c.rim);
+    if let Some(l) = light {
+        p.stroke(r.inset(0.25, 0.25), radius, 1.5, l.alpha(0.7));
+    }
 }
 
 /// One view the way the compositor would show it.
 pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     let mut out = Out::default();
+    let c = views::palette(st, w);
     p.inner(r, |p| {
-        let mut ui = Ui::new(p, st, ctx);
+        let mut ui = Ui::on(p, st, ctx, c);
         views::draw(&mut ui, w);
         out = ui.out;
         if let Some((r, q)) = out.ring {
-            p.stroke(r, q, 2.0, st.pal.accent);
+            p.stroke(r, q, 2.0, c.accent);
         }
         for s in &out.sprites {
-            draw_sprite(p, &st.pal, &s.draw, s.r);
+            draw_sprite(p, &c, &s.draw, s.r);
         }
-        if let Some((r, c)) = out.wave {
+        if let Some((r, col)) = out.wave {
             for i in 0..5 {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
-                p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
+                p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, col);
             }
         }
         if let Some((r, t, s)) = &out.marquee {
             p.text(t, *r, *s);
         }
         if let Some(r) = out.caret {
-            p.fill(r, 0.8, st.pal.accent);
+            p.fill(r, 0.8, c.accent);
         }
         for (_, r) in &out.thumbs {
             p.fill_gradient(*r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
@@ -450,14 +460,14 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some((r, h)) = out.body {
             p.clip(r);
             p.inner(rect(r.x, r.y, r.w, h), |p| {
-                let mut ui = Ui::new(p, st, ctx);
+                let mut ui = Ui::on(p, st, ctx, c);
                 views::body(&mut ui, w);
                 let o = ui.out;
                 if let Some((r, q)) = o.ring {
-                    p.stroke(r, q, 2.0, st.pal.accent);
+                    p.stroke(r, q, 2.0, c.accent);
                 }
-                if let Some(c) = o.caret {
-                    p.fill(c, 0.8, st.pal.accent);
+                if let Some(r) = o.caret {
+                    p.fill(r, 0.8, c.accent);
                 }
             });
             p.unclip();
@@ -494,14 +504,14 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                     // What is no more than a stroke has no glass.
                     if !up || r.h > 10.0 {
                         let over = if up && st.cfg.bar.joined() { q } else { 0.0 };
-                        glass(p, st, rect(r.x, r.y - over, r.w, r.h + over), q);
+                        glass(p, st, &what, rect(r.x, r.y - over, r.w, r.h + over), q);
                     }
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h));
+                glass(p, st, x, r, views::radius(x, r.h));
                 view(p, st, ctx, x, r);
             }
         }
@@ -543,6 +553,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
     }
     st.pal = Palette::new(dark, st.accent, st.cfg.look.tint);
+    st.ink = Palette::ink(st.accent);
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),

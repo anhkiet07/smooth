@@ -254,6 +254,9 @@ fn rows(l: &mut List, p: Page) {
                 } else {
                     l.toggle(tr("Join the screen edge"), tr("Without a gap above it"), cfg.bar.pill_join, |c| c.bar.pill_join ^= true);
                 }
+                l.toggle(tr("Black pill"), tr("With every theme"), cfg.bar.pill_black, |c| c.bar.pill_black ^= true);
+                l.toggle(tr("Glow with the music"), "", cfg.bar.pill_glow, |c| c.bar.pill_glow ^= true);
+                l.toggle(tr("Gliding light"), tr("When the pill shows something new"), cfg.bar.pill_sheen, |c| c.bar.pill_sheen ^= true);
                 if cfg.bar.pill_shape == PillShape::Notch {
                     l.toggle(tr("Words in the notch"), tr("Without them it stays empty until there is news"), cfg.bar.pill_words, |c| c.bar.pill_words ^= true);
                 }

@@ -38,6 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Tick {
     Minute,
     Second,
+    /// The ring around the cover goes on.
+    Song,
     Stats,
     /// Something the pill shows has run out.
     Pill,
@@ -526,6 +528,12 @@ impl App {
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
+        // Only as often as the ring can be seen to move.
+        let ring = self.visible && !self.game && playing && self.shown.panel.is_none() && self.st.pill() == crate::state::Pill::Media && !crate::views::bar::bare(&self.st);
+        match self.st.track.as_ref().filter(|_| ring && crate::views::bar::song(&self.st).is_some()) {
+            Some(t) => self.after(Tick::Song, (t.duration * 8.0).clamp(1000.0, 10_000.0) as u64),
+            None => self.cancel(Tick::Song),
+        }
         // When does what the pill shows run out?
         let now = Instant::now();
         let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
@@ -565,6 +573,7 @@ impl App {
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
+            Tick::Song => self.dirty |= topic::MEDIA,
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(i)) => Some(*i),
@@ -1213,6 +1222,7 @@ impl App {
             reduced: !sys.animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.st.ink = Palette::ink(accent);
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -2215,7 +2225,7 @@ impl App {
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
+        if was.bar.ink() != now.bar.ink() || was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;

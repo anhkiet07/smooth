@@ -1658,7 +1658,7 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
-            What::Weather | What::Quick(_) => Island::Status,
+            What::Weather | What::Calendar | What::Quick(_) => Island::Status,
             What::Start if crate::overlay::floats(&self.st, &what) => Island::Apps,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
@@ -1751,6 +1751,7 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
+            What::Calendar => (self.st.day, self.st.month) = (self.st.today(), true),
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();

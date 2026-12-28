@@ -89,6 +89,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     Some(vec![match name {
         "bar" => return Some(vec![]),
         "home" => What::Home,
+        "home-apart" | "calendar" => {
+            (st.cfg.bar.pill, st.month) = (PillAt::Top, name == "calendar");
+            if st.month {
+                What::Calendar
+            } else {
+                What::Home
+            }
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;

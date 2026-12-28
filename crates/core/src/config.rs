@@ -285,6 +285,10 @@ impl Bar {
     pub fn pill_apart(&self) -> bool {
         self.pill == PillAt::Top && self.edge == Edge::Bottom
     }
+    /// The calendar opens at the clock, because the pill is far away from it. Without a clock it stays in the pill.
+    pub fn calendar_at_clock(&self) -> bool {
+        self.pill_apart() && self.order.contains(&Island::Status)
+    }
     /// Whether it has a black of its own.
     pub fn ink(&self) -> bool {
         self.pill_apart() && self.pill_black

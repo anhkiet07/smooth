@@ -9,6 +9,7 @@
 >   which is not part of the original yet;
 > - that pill is black with every theme, glows in the colours of the album cover while music plays, shows how far the song is
 >   around the cover, and light glides over it when it has something new. *Settings → Bar* has a switch for the black, the glow and the light;
+> - with the pill at the top, a click on the clock opens the calendar right above it instead of the pill far away;
 > - looking for new versions is off from the start, because updates come from the original and would replace this one.
 >
 > There is no ready-made download here: build it with `cargo build --release`. The download links below lead to the original.

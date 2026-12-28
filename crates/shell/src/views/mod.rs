@@ -57,6 +57,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
+        What::Calendar => tr("Calendar").into(),
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
@@ -94,6 +95,7 @@ pub fn topics(w: &What) -> u32 {
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER,
+        What::Calendar => AGENDA | CLOCK | LISTS | EDIT | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
@@ -165,6 +167,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
+        What::Calendar => home::calendar_size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
@@ -221,7 +224,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
-        What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
+        What::Widget(_) | What::Weather | What::Calendar | What::Windows(_) => 24.0,
         _ => 28.0,
     }
 }
@@ -233,6 +236,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             bar::mark(ui);
             home::draw(ui)
         }
+        What::Calendar => home::calendar_panel(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
@@ -291,6 +295,18 @@ mod tests {
         assert_eq!(palette(&st, &What::Home), st.pal, "beside the pill it is a panel like the others");
         st.cfg.bar.pill_black = false;
         assert_eq!(palette(&st, &pill), st.pal);
+    }
+    #[test]
+    fn the_calendar_is_in_one_place() {
+        use smooth_core::config::{Island, PillAt};
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let with = home::size(&st, ctx).1;
+        st.cfg.bar.pill = PillAt::Top;
+        assert!(home::size(&st, ctx).1 < with, "it has moved to the clock");
+        st.cfg.bar.order.retain(|i| *i != Island::Status);
+        assert_eq!(home::size(&st, ctx).1, with, "without a clock it stays in the pill");
     }
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {

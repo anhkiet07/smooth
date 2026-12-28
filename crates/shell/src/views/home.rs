@@ -9,6 +9,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
 const W: f32 = 456.0;
+const CALENDAR_W: f32 = 396.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
 
@@ -38,6 +39,22 @@ fn agenda_height(st: &State) -> f32 {
     }
 }
 
+fn calendar_height(st: &State) -> f32 {
+    34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0
+}
+/// Whether the calendar is part of this panel.
+fn has_calendar(st: &State) -> bool {
+    st.cfg.home.calendar && !st.cfg.bar.calendar_at_clock()
+}
+/// The calendar on its own, above the clock.
+pub fn calendar_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    (CALENDAR_W, (calendar_height(st) + 2.0 * PAD).min(ctx.h - 90.0))
+}
+pub fn calendar_panel(ui: &mut Ui) {
+    let a = ui.p.area().inset(PAD, PAD);
+    calendar(ui, a);
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
@@ -50,9 +67,8 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if tab(st).is_some() {
         y += 36.0 + 10.0 + LIST + 10.0;
     }
-    if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
-    }
+    // Without it the gap below the last part becomes the margin.
+    y += if has_calendar(st) { calendar_height(st) + PAD - 4.0 } else { PAD - 10.0 };
     (W, y.min(ctx.h - 24.0))
 }
 
@@ -123,7 +139,7 @@ pub fn draw(ui: &mut Ui) {
             ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
         }
     }
-    if h.calendar {
+    if has_calendar(st) {
         calendar(ui, a);
     }
 }

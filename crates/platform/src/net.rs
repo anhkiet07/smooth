@@ -1,7 +1,8 @@
 //! Connection, Wi-Fi networks, Bluetooth.
 use crate::Post;
+use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Devices::Bluetooth::*;
@@ -329,6 +330,72 @@ fn paired() -> Vec<Bluetooth> {
     out
 }
 
+/// Who is connected, by the id Windows gives them.
+#[derive(Default)]
+struct Links {
+    names: HashMap<String, String>,
+    /// Everybody who was there from the start has been counted.
+    ready: bool,
+}
+impl Links {
+    /// The name, if that is news.
+    fn came(&mut self, id: String, name: String) -> Option<String> {
+        let new = self.names.insert(id, name.clone()).is_none();
+        (new && self.ready && !name.is_empty()).then_some(name)
+    }
+    fn went(&mut self, id: &str) -> Option<String> {
+        self.names.remove(id).filter(|n| !n.is_empty())
+    }
+}
+/// Tells who connects and who goes, for as long as it is kept.
+pub struct Devices(DeviceWatcher);
+impl Drop for Devices {
+    fn drop(&mut self) {
+        let _ = self.0.Stop();
+    }
+}
+/// The name of a paired device and whether it is connected now. Only classic Bluetooth, which is what headphones, speakers
+/// and phones use: mice and pens with Bluetooth LE drop their connection whenever they rest.
+pub fn devices(net: Sender<Cmd>, post: Post<(String, bool)>) -> Option<Devices> {
+    // The filter comes from Windows: with one that does not rule it out, the radio looks around for strangers for half a minute.
+    const CONNECTED: &str = " AND System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True";
+    let links = Arc::new(Mutex::new(Links::default()));
+    let make = || -> Result<DeviceWatcher> {
+        let who = format!("{}{CONNECTED}", BluetoothDevice::GetDeviceSelectorFromPairingState(true)?);
+        let w = DeviceInformation::CreateWatcherAqsFilter(&HSTRING::from(who))?;
+        let (l, p, n) = (links.clone(), post.clone(), net.clone());
+        w.Added(&windows::Foundation::TypedEventHandler::new(move |_, d: windows::core::Ref<DeviceInformation>| {
+            let d = d.ok()?;
+            let name = l.lock().unwrap().came(d.Id()?.to_string(), d.Name()?.to_string());
+            if let Some(name) = name {
+                p((name, true));
+                // Its battery takes a moment to be known.
+                later(&n, 1200, Cmd::Devices);
+            }
+            Ok(())
+        }))?;
+        let (l, p, n) = (links.clone(), post.clone(), net.clone());
+        w.Removed(&windows::Foundation::TypedEventHandler::new(move |_, d: windows::core::Ref<DeviceInformationUpdate>| {
+            let name = l.lock().unwrap().went(&d.ok()?.Id()?.to_string());
+            if let Some(name) = name {
+                p((name, false));
+                let _ = n.send(Cmd::Devices);
+            }
+            Ok(())
+        }))?;
+        // Without a listener for this one Windows does not tell of the others after the first round.
+        w.Updated(&windows::Foundation::TypedEventHandler::new(|_, _| Ok(())))?;
+        let l = links.clone();
+        w.EnumerationCompleted(&windows::Foundation::TypedEventHandler::new(move |_, _| {
+            l.lock().unwrap().ready = true;
+            Ok(())
+        }))?;
+        w.Start()?;
+        Ok(w)
+    };
+    make().ok().map(Devices)
+}
+
 pub fn start(post: Post<Net>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
@@ -435,6 +502,30 @@ fn later(tx: &Sender<Cmd>, ms: u64, c: Cmd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_those_who_come_later_are_news() {
+        let mut l = Links::default();
+        let s = String::from;
+        assert_eq!(l.came(s("1"), s("Headphones")), None);
+        l.ready = true;
+        assert_eq!(l.came(s("1"), s("Headphones")), None);
+        assert_eq!(l.came(s("2"), s("Phone")), Some(s("Phone")));
+        assert_eq!(l.came(s("3"), s("")), None);
+        assert_eq!((l.went("1"), l.went("1"), l.went("3")), (Some(s("Headphones")), None, None));
+        assert_eq!(l.came(s("1"), s("Headphones")), Some(s("Headphones")));
+    }
+    /// `cargo test -p smooth-platform watches -- --ignored --nocapture`
+    #[test]
+    #[ignore = "asks the Bluetooth of this computer"]
+    fn watches() {
+        let (tx, _rx) = channel();
+        let d = devices(tx, Arc::new(|d| println!("{d:?}"))).expect("a watcher");
+        std::thread::sleep(Duration::from_secs(3));
+        let status = d.0.Status().unwrap();
+        assert_eq!(status, DeviceWatcherStatus::EnumerationCompleted);
+        println!("now: {:?}", paired());
+    }
 
     #[test]
     fn read_again_only_when_our_adapter_finishes_scanning() {

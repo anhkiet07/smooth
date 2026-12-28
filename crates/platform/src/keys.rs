@@ -33,6 +33,8 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// Caps Lock was let go of; `caps` knows what it is now.
+    Caps,
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
 }
@@ -54,6 +56,11 @@ static SNIP: AtomicU64 = AtomicU64::new(0);
 pub fn since_snip() -> Option<u64> {
     let t = SNIP.load(Relaxed);
     (t != 0).then(|| unsafe { GetTickCount64() }.saturating_sub(t) / 1000)
+}
+
+/// Whether Caps Lock is on.
+pub fn caps() -> bool {
+    unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 }
 }
 
 /// What to do with one key event. No system calls, so it can be tested.
@@ -240,6 +247,9 @@ impl Machine {
                 return out;
             }
             _ => {}
+        }
+        if v == VK_CAPITAL && !down {
+            out.key = Some(Key::Caps);
         }
         if on.volume && !self.win {
             let k = match v {
@@ -518,6 +528,12 @@ mod tests {
             assert_eq!(next[2].key, Some(Key::Switch(true)));
             assert_eq!(next[5].key, Some(Key::SwitchDone));
         }
+    }
+    #[test]
+    fn caps_lock_is_told_and_stays_with_windows() {
+        let v = run(&mut Machine::default(), &ALL, &[(VK_CAPITAL.0, true), (VK_CAPITAL.0, true), (VK_CAPITAL.0, false), (VK_A.0, true), (VK_A.0, false)]);
+        assert!(v.iter().all(|v| !v.swallow && !v.mask));
+        assert_eq!(v.iter().filter_map(|v| v.key).collect::<Vec<_>>(), [Key::Caps]);
     }
     #[test]
     fn numbered_apps() {

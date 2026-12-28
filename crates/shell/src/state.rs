@@ -7,6 +7,7 @@ use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
+use smooth_core::lyrics::Song;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
@@ -333,12 +334,30 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// A word about the computer itself, for a moment.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    /// The charger is in, or out.
+    Plugged(bool),
+    /// The battery runs low.
+    Low,
+    /// A Bluetooth device, and whether it is there.
+    Device(String, bool),
+    Caps(bool),
+}
+
+/// What tells one song from another.
+pub fn song_key(t: &os::media::Track) -> String {
+    format!("{}\n{}", t.title, t.artist)
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
+    Notice(Notice),
     Toast,
     Shot,
     Code,
@@ -402,6 +421,11 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    pub notice: Option<(Notice, Instant)>,
+    /// Caps Lock, when it was last looked at.
+    pub caps: bool,
+    /// What was asked for, and the recordings that came back.
+    pub lyrics: Option<(String, Vec<Song>)>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -489,6 +513,9 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            notice: None,
+            caps: false,
+            lyrics: None,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -605,6 +632,8 @@ impl State {
         let shot = self.shot.map(|s| s.until).filter(|t| tells && *t > now);
         if tells && self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
+        } else if let Some((n, _)) = self.notice.as_ref().filter(|n| tells && n.1 > now) {
+            Pill::Notice(n.clone())
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
             Pill::Shot
@@ -625,6 +654,12 @@ impl State {
         } else {
             Pill::Idle
         }
+    }
+    /// The words of the song that plays, if they are wanted and known.
+    pub fn words(&self) -> Option<&Song> {
+        let t = self.track.as_ref().filter(|_| self.cfg.feeds.lyrics)?;
+        let (_, songs) = self.lyrics.as_ref().filter(|l| l.0 == song_key(t))?;
+        smooth_core::lyrics::best(songs, t.duration)
     }
     /// T3 Code, if it is installed.
     pub fn t3(&self) -> Option<&os::apps::App> {

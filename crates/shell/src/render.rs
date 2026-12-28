@@ -240,7 +240,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             Some(("settings", p)) => What::Settings(page(p)?),
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("pill", mode)) => {
-                if mode != "music" {
+                if !matches!(mode, "music" | "lyrics") {
                     st.track = None;
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
@@ -250,6 +250,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
+                    "charger" => st.notice = Some((Notice::Plugged(true), soon)),
+                    "battery" => st.notice = Some((Notice::Plugged(false), soon)),
+                    "low" => {
+                        st.battery = st.battery.map(|b| os::power::Battery { percent: 10, plugged: false, charging: false, ..b });
+                        st.notice = Some((Notice::Low, soon));
+                    }
+                    "device" => st.notice = st.net.devices.iter().find(|d| d.connected).map(|d| (Notice::Device(d.name.clone(), true), soon)),
+                    "gone" => st.notice = st.net.devices.first().map(|d| (Notice::Device(d.name.clone(), false), soon)),
+                    "caps" => st.notice = Some((Notice::Caps(true), soon)),
+                    "lyrics" => {
+                        st.cfg.feeds.lyrics = true;
+                        let song = smooth_core::lyrics::Song { duration: 0.0, lines: vec![(0.0, "And the harbour lights are calling".into())] };
+                        let song = smooth_core::lyrics::Song { duration: st.track.as_ref().map_or(0.0, |t| t.duration), ..song };
+                        st.lyrics = st.track.as_ref().map(|t| (song_key(t), vec![song]));
+                    }
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
                 }

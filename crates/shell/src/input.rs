@@ -1146,6 +1146,13 @@ impl App {
                 self.st.sound.muted ^= true;
                 self.volume_shown();
             }
+            Key::Caps => {
+                // Something may have made another key of it.
+                let on = keys::caps();
+                if std::mem::replace(&mut self.st.caps, on) != on && self.st.cfg.alerts.caps {
+                    self.notice(Notice::Caps(on), 1500);
+                }
+            }
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {
                     self.windows();

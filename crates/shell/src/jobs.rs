@@ -53,6 +53,10 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
+    /// A Bluetooth device, and whether it is connected now.
+    Device((String, bool)),
+    /// The song that was asked for, and what is known of it.
+    Lyrics(String, Vec<smooth_core::lyrics::Song>),
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
@@ -330,6 +334,13 @@ pub fn towns(link: &Link, name: &str) {
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
+}
+pub fn lyrics(link: &Link, key: String, url: String) {
+    let link = link.clone();
+    thread("lyrics", move || {
+        let songs = os::web::get(&url).map(|j| smooth_core::lyrics::songs(&j)).unwrap_or_default();
+        link.send(Msg::Lyrics(key, songs));
+    });
 }
 /// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
 pub fn calendars(link: &Link, urls: Vec<String>) {

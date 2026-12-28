@@ -387,6 +387,11 @@ pub struct Alerts {
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// The charger comes and goes, and the battery runs low.
+    pub power: bool,
+    /// Bluetooth devices come and go.
+    pub devices: bool,
+    pub caps: bool,
     pub muted: Vec<String>,
 }
 
@@ -403,6 +408,8 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    /// The words of what plays, in the pill. A service on the net has to be told what that is.
+    pub lyrics: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -512,7 +519,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, power: true, devices: true, caps: true, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -522,7 +529,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], clipboard: true, lyrics: false }
     }
 }
 

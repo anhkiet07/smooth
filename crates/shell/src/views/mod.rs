@@ -132,10 +132,10 @@ pub fn change(old: &Key, new: &Key) -> Change {
     }
 }
 
-/// The volume comes and goes with every press of a key, which is no news.
+/// The volume and Caps Lock come and go with every press of a key, which is no news.
 pub fn louder(old: &Key, new: &Key) -> bool {
     let volume = format!("{:?}", Pill::Volume);
-    [old, new].iter().any(|k| k.shell == volume)
+    [old, new].iter().any(|k| k.shell == volume || k.shell.starts_with("Notice(Caps"))
 }
 
 pub fn key(st: &State, w: &What) -> Key {

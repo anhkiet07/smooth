@@ -40,6 +40,10 @@ pub enum Tick {
     Second,
     /// The ring around the cover goes on.
     Song,
+    /// The next line of the lyrics.
+    Line,
+    /// Another song has been playing for a moment: look for its words.
+    Lyrics,
     Stats,
     /// Something the pill shows has run out.
     Pill,
@@ -130,6 +134,8 @@ pub struct Services {
     pub audio: Sender<audio::Cmd>,
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
+    /// While the pill tells of Bluetooth devices.
+    pub devices: Option<net::Devices>,
     /// While something needs them.
     pub notes: Option<Sender<notify::Cmd>>,
     pub light: Sender<power::Cmd>,
@@ -252,6 +258,16 @@ fn power_source_changed(before: Option<power::Battery>, after: Option<power::Bat
     before.map(|b| (b.plugged, b.saver)) != after.map(|b| (b.plugged, b.saver))
 }
 
+/// What there is to say about the battery: the charger, or that little is left.
+fn power_notice(before: Option<power::Battery>, after: Option<power::Battery>) -> Option<Notice> {
+    let (a, b) = (before?, after?);
+    if a.plugged != b.plugged {
+        Some(Notice::Plugged(b.plugged))
+    } else {
+        (!b.plugged && [20, 10].iter().any(|l| a.percent > *l && b.percent <= *l)).then_some(Notice::Low)
+    }
+}
+
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
@@ -269,12 +285,14 @@ impl App {
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
+        st.caps = keys::caps();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
+            devices: None,
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
@@ -359,6 +377,7 @@ impl App {
         a.refresh_apps();
         a.wallpaper();
         a.power();
+        a.watch_devices();
         let now = Instant::now();
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
@@ -534,9 +553,16 @@ impl App {
             Some(t) => self.after(Tick::Song, (t.duration * 8.0).clamp(1000.0, 10_000.0) as u64),
             None => self.cancel(Tick::Song),
         }
+        // Only when a line ends, and only while it can be read.
+        let read = self.visible && !self.game && playing && self.st.pill() == crate::state::Pill::Media && !crate::views::bar::bare(&self.st);
+        let line = self.st.track.as_ref().filter(|_| read).map(|t| t.now()).and_then(|t| Some(self.st.words()?.next(t)? - t));
+        match line {
+            Some(s) => self.later(Tick::Line, (s * 1000.0) as u64 + 20),
+            None => self.cancel(Tick::Line),
+        }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.volume_until, self.st.notice.as_ref().map(|n| n.1), self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -573,7 +599,8 @@ impl App {
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
-            Tick::Song => self.dirty |= topic::MEDIA,
+            Tick::Song | Tick::Line => self.dirty |= topic::MEDIA,
+            Tick::Lyrics => self.lyrics(),
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(i)) => Some(*i),
@@ -594,6 +621,9 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
+                if self.st.notice.as_ref().is_some_and(|n| n.1 <= now) {
+                    self.st.notice = None;
+                }
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.st.toast = None;
                 }
@@ -959,6 +989,7 @@ impl App {
                 }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
+                self.want_lyrics();
             }
             Msg::Levels(v) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
@@ -984,7 +1015,16 @@ impl App {
             Msg::Net(n) => {
                 if st.net != n {
                     st.net = n;
-                    self.dirty |= topic::NET;
+                    // The pill tells the battery of what has just connected.
+                    self.dirty |= topic::NET | if matches!(st.notice, Some((Notice::Device(..), _))) { topic::PILL } else { 0 };
+                }
+            }
+            Msg::Device((name, on)) => self.notice(Notice::Device(name, on), 4000),
+            Msg::Lyrics(key, songs) => {
+                // Another one may play by now.
+                if let Some(l) = st.lyrics.as_mut().filter(|l| l.0 == key) {
+                    l.1 = songs;
+                    self.dirty |= topic::MEDIA;
                 }
             }
             Msg::Screens(v) => {
@@ -1345,7 +1385,8 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        let caps = self.st.cfg.alerts.caps && self.st.cfg.bar.tells();
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || caps) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1573,7 +1614,7 @@ impl App {
         if !st.cfg.bar.tells() {
             return false;
         }
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.notice.as_ref().is_some_and(|n| n.1 > now) || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1606,8 +1647,41 @@ impl App {
         if b != before {
             self.st.battery = b;
             self.dirty |= topic::POWER;
+            if let Some(n) = power_notice(before, b).filter(|_| self.st.cfg.alerts.power) {
+                self.notice(n, 3000);
+            }
         }
         power_source_changed(before, b)
+    }
+    /// Say something in the pill for a moment.
+    pub fn notice(&mut self, n: Notice, ms: u64) {
+        self.st.notice = Some((n, Instant::now() + Duration::from_millis(ms)));
+        self.dirty |= topic::PILL;
+    }
+    /// Hear of Bluetooth devices, if anybody wants to know.
+    fn watch_devices(&mut self) {
+        let on = self.st.cfg.alerts.devices && self.st.cfg.bar.tells();
+        if on != self.to.devices.is_some() {
+            self.to.devices = if on { net::devices(self.to.net.clone(), self.link.post(Msg::Device)) } else { None };
+        }
+    }
+    /// Another song? Its words are looked for once it has played for a moment, not for each one that is skipped.
+    fn want_lyrics(&mut self) {
+        let st = &self.st;
+        let new = st.track.as_ref().is_some_and(|t| t.playing && st.lyrics.as_ref().is_none_or(|l| l.0 != song_key(t)));
+        if st.cfg.feeds.lyrics && new {
+            self.after(Tick::Lyrics, 800);
+        } else {
+            self.cancel(Tick::Lyrics);
+        }
+    }
+    fn lyrics(&mut self) {
+        let Some(t) = self.st.track.as_ref().filter(|t| t.playing && self.st.cfg.feeds.lyrics) else { return };
+        let key = song_key(t);
+        if let Some(url) = smooth_core::lyrics::address(&t.title, &t.artist, t.duration) {
+            jobs::lyrics(&self.link, key.clone(), url);
+        }
+        self.st.lyrics = Some((key, vec![]));
     }
     fn refresh_power(&mut self) {
         let _ = self.to.power.send(power::Pick::Refresh);
@@ -2187,6 +2261,15 @@ impl App {
             self.take_over();
             self.look_around();
         }
+        if was.alerts.caps != now.alerts.caps {
+            self.st.caps = keys::caps();
+            self.take_keys();
+        }
+        self.watch_devices();
+        if was.feeds.lyrics != now.feeds.lyrics {
+            self.st.lyrics = None;
+            self.want_lyrics();
+        }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
@@ -2355,6 +2438,18 @@ mod tests {
 
         assert!(power_source_changed(None, dc));
         assert!(power_source_changed(dc, None));
+    }
+
+    #[test]
+    fn the_battery_is_news_when_the_charger_moves_or_little_is_left() {
+        let b = |percent, plugged| Some(bat(percent, false, plugged, false, None));
+        assert_eq!(power_notice(b(50, false), b(50, true)), Some(Notice::Plugged(true)));
+        assert_eq!(power_notice(b(50, true), b(49, false)), Some(Notice::Plugged(false)));
+        assert_eq!(power_notice(b(21, false), b(20, false)), Some(Notice::Low));
+        assert_eq!(power_notice(b(12, false), b(9, false)), Some(Notice::Low));
+        for (a, z) in [(b(20, false), b(19, false)), (b(21, true), b(20, true)), (b(50, false), b(49, false)), (None, b(5, false)), (b(5, false), None)] {
+            assert_eq!(power_notice(a, z), None);
+        }
     }
 
     #[test]

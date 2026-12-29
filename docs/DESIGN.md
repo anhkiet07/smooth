@@ -46,8 +46,13 @@ A `Glass` is a backdrop, a tint, a rim, a shadow and content. All of them are ti
 set**: x, y, width, height, corner radius. The springs run on those numbers. The parts cannot drift apart while the shape
 changes, because none of them has a size of its own.
 
-Three backdrops: *live* (blurred windows behind, from the host backdrop brush), *wallpaper* (a blurred picture painted once, the
+Four backdrops: *live* (blurred windows behind, from the host backdrop brush), *wallpaper* (a blurred picture painted once, the
 cheapest that still looks like glass) and *solid* (also used when Windows is told to show no transparency).
+
+The fourth, *liquid*, bends the wallpaper along the rim. The compositor refuses displacement and convolution effects, so nothing can bend
+the windows behind; instead the rim is a stack of rings (`shapes::bend`), each a little smaller than the one below and showing a picture
+of the wallpaper scaled a little less about the middle of the glass. Each ring holds a single picture: with several, their
+smoothed edges would show as lines. Glass that is nearly opaque does without.
 
 The live backdrop shows what is behind the *window*, never the glass below in the same window. So a menu, which opens over panels, has a second
 blur between backdrop and tint that takes care of those (`Glass::over`).

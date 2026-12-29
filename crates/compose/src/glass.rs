@@ -6,7 +6,7 @@ use crate::effect::Effect;
 use crate::gfx::Gfx;
 use smooth_motion::{Animated, Spring};
 use smooth_shapes::color::{Color, Palette};
-use smooth_shapes::{rect, Rect};
+use smooth_shapes::{bend, rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -34,10 +34,14 @@ pub enum Backdrop {
     Live,
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
+    /// The wallpaper with a bent rim, in pictures from the clear one at the edge to the haze in the middle. What is behind
+    /// the window cannot be bent: the compositor refuses the effects for that.
+    Liquid(Vec<CompositionBrush>),
     Solid,
 }
 
 pub struct GlassStyle {
+    pub scale: f32,
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
@@ -55,7 +59,7 @@ impl GlassStyle {
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        Ok(GlassStyle { scale, backdrop, shadow: nine, shadow_reach: reach })
     }
 }
 
@@ -112,6 +116,8 @@ pub struct Glass {
     gleam: RefCell<Option<SpriteVisual>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
+    /// The rings of a bent rim, and within them the middle.
+    bent: RefCell<Option<ContainerVisual>>,
 }
 
 /// Light in one colour: a soft one around the glass and a fine one along its edge.
@@ -201,6 +207,7 @@ impl Glass {
             aura: RefCell::new(None),
             gleam: RefCell::new(None),
             frost: RefCell::new(None),
+            bent: RefCell::new(None),
         })
     }
 
@@ -237,6 +244,7 @@ impl Glass {
                 }
             }
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
+            Backdrop::Liquid(v) => self.backdrop.SetBrush(v.last().ok_or(Error::empty())?)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
@@ -251,7 +259,7 @@ impl Glass {
         }
         // The wallpaper is drawn as if the sprite were the whole screen.
         let expr = |e: &HSTRING| self.expr(e);
-        if let Backdrop::Wallpaper(_) = s.backdrop {
+        if let Backdrop::Wallpaper(_) | Backdrop::Liquid(_) = s.backdrop {
             self.backdrop.StopAnimation(h!("Offset"))?;
             self.backdrop.StopAnimation(h!("Size"))?;
             self.backdrop.SetOffset(Vector3::default())?;
@@ -266,12 +274,26 @@ impl Glass {
         tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
         tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
         self.tint.SetBrush(&tint)?;
+        // Behind glass that is as good as opaque there is nothing to bend.
+        let liquid = p.tint.0.a < 0.9 && matches!(s.backdrop, Backdrop::Liquid(_));
+        if let Some(old) = self.bent.take() {
+            self.backdrop.Parent()?.Children()?.Remove(&old)?;
+        }
+        if let (true, Backdrop::Liquid(pictures)) = (liquid, &s.backdrop) {
+            self.bend(s.scale, pictures)?;
+        }
 
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
+        // Light falls on thick glass from the upper left and leaves it on the other side.
+        rim.SetEndPoint(Vector2 { X: if liquid { 1.0 } else { 0.0 }, Y: 1.0 })?;
+        let stops: &[(f32, Color)] = match liquid {
+            true => &[(0.0, Color::WHITE.alpha(0.95)), (0.3, Color::WHITE.alpha(0.3)), (0.7, Color::WHITE.alpha(0.2)), (1.0, Color::WHITE.alpha(0.8))],
+            false => &[(0.0, p.rim), (1.0, p.rim.alpha(p.rim.a * 0.3))],
+        };
+        for (at, col) in stops {
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, ui_color(*col))?)?;
+        }
         self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
 
         self.shadow.SetBrush(&s.shadow)?;
@@ -282,6 +304,46 @@ impl Glass {
             Some(a) => self.spread(a, s),
             None => Ok(()),
         }
+    }
+
+    /// Build the rim out of rings that lie on each other, each a little smaller and moving the wallpaper a little less,
+    /// and the middle on top of them. All of it follows the shape, so nothing has to be done while that moves.
+    fn bend(&self, scale: f32, pictures: &[CompositionBrush]) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let whole = Vector2 { X: 1.0, Y: 1.0 };
+        let all = c.CreateContainerVisual()?;
+        all.SetRelativeSizeAdjustment(whole)?;
+        let ring = |inset: f32, shift: f32, picture: &CompositionBrush| -> Result<()> {
+            let v = c.CreateContainerVisual()?;
+            v.SetRelativeSizeAdjustment(whole)?;
+            if inset > 0.0 {
+                let d = format!("Min({}, g.h * {})", inset * bend::RIM * scale, inset * bend::RIM_MAX);
+                let geo = c.CreateRoundedRectangleGeometry()?;
+                geo.StartAnimation(h!("Offset"), &self.expr(&HSTRING::from(format!("Vector2(g.px - g.w * g.ax + {d}, g.py - g.h * g.ay - g.up * g.r + {d})")))?)?;
+                geo.StartAnimation(h!("Size"), &self.expr(&HSTRING::from(format!("Vector2(Max(g.w - 2 * {d}, 0), Max(g.h + g.up * g.r - 2 * {d}, 0))")))?)?;
+                geo.StartAnimation(h!("CornerRadius"), &self.expr(&HSTRING::from(format!("Vector2(Max(Min(g.r, g.h / 2) - {d}, 0), Max(Min(g.r, g.h / 2) - {d}, 0))")))?)?;
+                v.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+            }
+            // A single picture: the edges of several would be smoothed one by one and show as lines.
+            let s = c.CreateSpriteVisual()?;
+            s.SetRelativeSizeAdjustment(whole)?;
+            s.SetBrush(picture)?;
+            if shift > 0.0 {
+                let d = format!("2 * Min({}, g.h * {})", shift * bend::REACH * scale, shift * bend::REACH_MAX);
+                s.StartAnimation(h!("CenterPoint"), &self.expr(h!("Vector3(g.px - g.w * g.ax + g.w / 2, g.py - g.h * g.ay + g.h / 2, 0)"))?)?;
+                s.StartAnimation(h!("Scale"), &self.expr(&HSTRING::from(format!("Vector3(g.w / Max(g.w - {d}, 1), g.h / Max(g.h - {d}, 1), 1)")))?)?;
+            }
+            v.Children()?.InsertAtTop(&s)?;
+            all.Children()?.InsertAtTop(&v)
+        };
+        let last = pictures.len().saturating_sub(1);
+        for r in bend::rings() {
+            ring(r.inset, r.shift, &pictures[(r.haze * last as f32) as usize])?;
+        }
+        ring(1.0, 0.0, &pictures[last])?;
+        self.backdrop.Parent()?.Children()?.InsertAbove(&all, &self.backdrop)?;
+        self.bent.replace(Some(all));
+        Ok(())
     }
 
     /// Let the light around it fall off the way the shadow does.

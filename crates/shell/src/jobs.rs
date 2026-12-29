@@ -68,7 +68,7 @@ pub enum Msg {
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
-    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
+    Wallpaper(Pixels, Option<Color>, Vec<(isize, Vec<Pixels>)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
@@ -521,8 +521,9 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     })
 }
 
-/// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+/// `screens`: the ones that need blurred pictures, as id, x, y, width, height. One each, or for `liquid` glass
+/// several, from clear to hazy.
+pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, liquid: bool) {
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
@@ -530,9 +531,19 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
         let blurred = screens
             .into_iter()
             .map(|(id, x, y, w, h)| {
-                let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
-                (id, p)
+                let picture = os::wallpaper::current(x + w / 2, y + h / 2);
+                let part = |n: i32| ((w / n).max(1) as u32, (h / n).max(1) as u32);
+                let steps: &[(i32, usize)] = if liquid { &[(2, 1), (4, 1), (8, 1), (8, 2), (8, 3)] } else { &[(8, 9)] };
+                // The file is read only once, for the largest.
+                let (w, h) = part(steps[0].0);
+                let large = os::wallpaper::pixels(&picture, w, h);
+                let blurred = |&(n, by): &(i32, usize)| {
+                    let (w, h) = part(n);
+                    let mut p = large.shrink(w, h);
+                    p.blur(by);
+                    p
+                };
+                (id, steps.iter().map(blurred).collect())
             })
             .collect();
         link.send(Msg::Wallpaper(small, accent, blurred));

@@ -148,7 +148,7 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
-    wall: Option<Layer>,
+    wall: Vec<Layer>,
     lens: Lens,
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
@@ -220,7 +220,7 @@ impl Overlay {
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
-            wall: None,
+            wall: vec![],
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
             thumbs_at: None,
@@ -267,17 +267,24 @@ impl Overlay {
         self.point(sx - self.m.x, sy - self.m.y)
     }
 
-    /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
-    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+    /// Glass made of pictures of the wallpaper, a single blurred one or several for a bent rim; `None` for live blur or a plain colour.
+    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Vec<Rc<Bitmap>>>) -> Result<()> {
+        self.wall.clear();
         let backdrop = match wall {
             _ if solid => Backdrop::Solid,
-            Some(b) => {
-                let l = self.gfx.layer()?;
-                l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
-                l.stretch()?;
-                let brush = l.brush().cast()?;
-                self.wall = Some(l);
-                Backdrop::Wallpaper(brush)
+            Some(w) => {
+                let mut brushes: Vec<CompositionBrush> = vec![];
+                for b in w {
+                    let l = self.gfx.layer()?;
+                    l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
+                    l.stretch()?;
+                    brushes.push(l.brush().cast()?);
+                    self.wall.push(l);
+                }
+                match &brushes[..] {
+                    [one] => Backdrop::Wallpaper(one.clone()),
+                    _ => Backdrop::Liquid(brushes),
+                }
             }
             None => Backdrop::Live,
         };

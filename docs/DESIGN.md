@@ -62,6 +62,10 @@ bent for itself: distance to the edge, from that a slope, from that the point of
 desktop, so "show desktop" keeps it. That ties input queues together, hence a thread of its own. Because "show desktop" lifts it above programs and
 leaves it there, it goes back to the bottom when a program comes to the front.
 
+The tiles are a second window of the same kind. Their glass is kept while only the text on it changes. `App::look_around` asks which tiles, and
+whether the clock, lie under a window (`desk::seen`), and the bar and the pill of that screen leave out what can be seen. The day and the time only go
+while the calendar tile is there too, because they are the way to the calendar.
+
 ## Movement
 
 `motion` describes springs by angular frequency and damping, and keeps an exact model of each one that runs. When a movement is

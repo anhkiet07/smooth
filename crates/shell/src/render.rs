@@ -47,13 +47,19 @@ pub fn run(args: &[String]) -> Result<()> {
             let f = crate::desk::face(&gfx, &st, (0, 0, w as i32, h as i32), scale)?;
             let wall = val("wall").map_or(os::wallpaper::Picture::Colour(0, 0, 0), |p| os::wallpaper::Picture::File(p.into()));
             let mut all = os::wallpaper::pixels(&wall, w, h);
-            let glass = os::desk::draw(&f, &os::desk::behind(&f, &wall));
-            for y in 0..glass.h as usize {
-                for x in 0..glass.w as usize {
-                    let (i, o) = ((y * glass.w as usize + x) * 4, ((y + f.at.1 as usize) * w as usize + x + f.at.0 as usize) * 4);
-                    let rest = 255 - glass.bgra[i + 3] as u32;
-                    for c in 0..3 {
-                        all.bgra[o + c] = (glass.bgra[i + c] as u32 + all.bgra[o + c] as u32 * rest / 255).min(255) as u8;
+            let tiles = crate::desk::widgets(&gfx, &st, &crate::desk::sheet(&gfx, &st, scale)?, (0, 0, w as i32, h as i32), scale)?;
+            for f in [f, tiles] {
+                let mut glass = os::desk::glass(&f, &os::desk::behind(&f, &wall));
+                if let Some(ink) = &f.ink {
+                    os::desk::lay(&mut glass.bgra, ink);
+                }
+                for y in 0..glass.h as usize {
+                    for x in 0..glass.w as usize {
+                        let (i, o) = ((y * glass.w as usize + x) * 4, ((y + f.at.1 as usize) * w as usize + x + f.at.0 as usize) * 4);
+                        let rest = 255 - glass.bgra[i + 3] as u32;
+                        for c in 0..3 {
+                            all.bgra[o + c] = (glass.bgra[i + c] as u32 + all.bgra[o + c] as u32 * rest / 255).min(255) as u8;
+                        }
                     }
                 }
             }

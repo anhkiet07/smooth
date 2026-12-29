@@ -11,6 +11,10 @@ pub struct Cut {
     pub line: f32,
     /// How milky it is: 0 is clear.
     pub milk: f32,
+    /// A colour in the glass, and how much of it.
+    pub tone: ([f32; 3], f32),
+    /// How hazy it is where it is flat, as the radius of the blur; 0 is clear.
+    pub haze: usize,
     /// How far the shadow reaches.
     pub shadow: f32,
 }
@@ -77,9 +81,10 @@ fn depth_inside(mask: &[f32], w: usize, h: usize) -> Vec<f32> {
     d.iter().map(|x| x.sqrt()).collect()
 }
 
-/// `mask` says how much of each pixel is glass, `behind` which colour is at a point, from 0 to 1. The result is
+/// `mask` says how much of each pixel is glass, `behind` which colour is at a point, from 0 to 1, given how
+/// steep the glass is there, 1 at the most. The result is
 /// premultiplied BGRA of the same size, with a shadow around the glass.
-pub fn carve(mask: &[f32], w: usize, h: usize, cut: Cut, behind: impl Fn(f32, f32) -> [f32; 3]) -> Vec<u8> {
+pub fn carve(mask: &[f32], w: usize, h: usize, cut: Cut, behind: impl Fn(f32, f32, f32) -> [f32; 3]) -> Vec<u8> {
     let far = depth_inside(mask, w, h);
     let mut rise: Vec<f32> = far
         .iter()
@@ -108,17 +113,18 @@ pub fn carve(mask: &[f32], w: usize, h: usize, cut: Cut, behind: impl Fn(f32, f3
             let steep = gx.hypot(gy);
             // Never beyond a full turn, however sharp the edge is.
             let k = 1.0 / (1.0 + steep * steep * 0.35).sqrt();
-            let see = |c: usize, far: f32| behind(x as f32 + 0.5 + gx * k * cut.depth * far, y as f32 + 0.5 + gy * k * cut.depth * far)[c];
+            let bent = (steep * k / 1.7).min(1.0);
+            let see = |c: usize, far: f32| behind(x as f32 + 0.5 + gx * k * cut.depth * far, y as f32 + 0.5 + gy * k * cut.depth * far, bent)[c];
             // Glass bends blue a little more than red.
             let mut col = [see(0, 0.93), see(1, 1.0), see(2, 1.07)];
             let facing = if steep > 1e-3 { -(gx * light.0 + gy * light.1) / steep } else { 0.0 };
             let (lit, back) = (facing.max(0.0).powi(2), (-facing).max(0.0).powi(2));
-            let bent = (steep * k / 1.7).min(1.0);
             let line = (1.0 - (far[i] - 0.5).max(0.0) / cut.line).clamp(0.0, 1.0);
             let shine = (line * (0.38 + 0.62 * (lit + back * 0.7)) + bent * bent * (0.34 * lit + 0.12 * back)).min(1.0);
             let dim = 1.0 - 0.22 * bent * (1.0 - lit);
-            for c in &mut col {
+            for (c, tone) in col.iter_mut().zip(cut.tone.0) {
                 let v = (*c * 1.08 * dim).min(1.0);
+                let v = v + (tone - v) * cut.tone.1;
                 let v = v + (1.0 - v) * cut.milk;
                 *c = v + (1.0 - v) * shine;
             }
@@ -135,7 +141,7 @@ pub fn carve(mask: &[f32], w: usize, h: usize, cut: Cut, behind: impl Fn(f32, f3
 mod tests {
     use super::*;
 
-    const CUT: Cut = Cut { bezel: 8.0, depth: 6.0, line: 2.0, milk: 0.0, shadow: 4.0 };
+    const CUT: Cut = Cut { bezel: 8.0, depth: 6.0, line: 2.0, milk: 0.0, tone: ([0.0; 3], 0.0), haze: 0, shadow: 4.0 };
     fn block(n: usize, edge: usize) -> Vec<f32> {
         (0..n * n).map(|i| ((edge..n - edge).contains(&(i % n)) && (edge..n - edge).contains(&(i / n))) as u8 as f32).collect()
     }
@@ -151,7 +157,7 @@ mod tests {
     fn flat_glass_shows_what_is_behind_and_edges_look_inwards() {
         let n = 80;
         // A picture that is brighter to the right.
-        let px = carve(&block(n, 10), n, n, CUT, |x, _| [x / 160.0; 3]);
+        let px = carve(&block(n, 10), n, n, CUT, |x, _, _| [x / 160.0; 3]);
         let red = |x: usize, y: usize| px[(y * n + x) * 4 + 2] as f32 / 255.0;
         assert!((red(40, 40) - 40.5 / 160.0 * 1.08).abs() < 0.01);
         // Behind the line on the edge, the right side shows something from further left.
@@ -167,6 +173,6 @@ mod tests {
         v[210] = 1.0;
         soften(&mut v, 20, 20, 2);
         assert!((v.iter().sum::<f32>() - 1.0).abs() < 1e-3);
-        assert!(carve(&[0.0; 100], 10, 10, CUT, |_, _| [1.0; 3]).iter().all(|b| *b == 0));
+        assert!(carve(&[0.0; 100], 10, 10, CUT, |_, _, _| [1.0; 3]).iter().all(|b| *b == 0));
     }
 }

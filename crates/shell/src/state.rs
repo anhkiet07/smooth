@@ -465,11 +465,30 @@ pub struct State {
     pub monitor: isize,
     /// The main one of the screens with a bar.
     pub main: isize,
+    pub on_desk: Seen,
     pub claude_ready: bool,
     pub autostart: bool,
 }
 
+/// What stands on the desktop with no window over it. The bar of that screen need not say it again.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Seen {
+    pub clock: bool,
+    pub weather: bool,
+    pub calendar: bool,
+    pub battery: bool,
+    pub music: bool,
+}
+
 impl State {
+    /// What of that is on this screen.
+    pub fn seen(&self, monitor: isize) -> Seen {
+        if monitor == self.main {
+            self.on_desk
+        } else {
+            Seen::default()
+        }
+    }
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
@@ -551,6 +570,7 @@ impl State {
             switch: vec![],
             monitor: 0,
             main: 0,
+            on_desk: Seen::default(),
             claude_ready: false,
             autostart: false,
         }

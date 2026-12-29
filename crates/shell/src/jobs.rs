@@ -71,6 +71,8 @@ pub enum Msg {
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Vec<Pixels>)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    /// A click on the glass on the wallpaper, in pixels of its window.
+    Widget((i32, i32)),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }

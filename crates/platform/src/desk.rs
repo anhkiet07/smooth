@@ -1,13 +1,14 @@
-//! A clock on the desktop: a picture above the wallpaper and its icons, below every program.
+//! Things on the desktop: pictures above the wallpaper and its icons, below every program.
 //!
 //! The window belongs to Explorer's desktop, so that "show desktop" does not hide it. That ties the input of its thread
-//! to Explorer's, which is why it has a thread of its own: should Explorer hang, nothing but the clock hangs with it.
+//! to Explorer's, which is why it has a thread of its own: should Explorer hang, nothing but that window hangs with it.
 use crate::image::Pixels;
 use crate::util::{hwnd, id};
 use crate::wallpaper;
 use crate::wins::class;
+use crate::Post;
 use smooth_core::lens::{carve, Cut};
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::cell::{Cell, RefCell};
 use std::sync::{mpsc, Arc, Mutex};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -18,14 +19,19 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Shapes of glass, and how each of them is cut.
+pub type Parts = Arc<Vec<(Vec<f32>, Cut)>>;
+
 /// What to show, and where on the desktop.
 pub struct Face {
     pub at: (i32, i32),
     pub size: (usize, usize),
     /// The screen it is on: x, y, width, height.
     pub screen: (i32, i32, i32, i32),
-    /// Letters as the share of each pixel they cover, each with the glass they are made of.
-    pub parts: Vec<(Vec<f32>, Cut)>,
+    /// The share of each pixel that is glass, for every kind of glass. The same as before costs nothing.
+    pub parts: Parts,
+    /// What is written on the glass, premultiplied BGRA of the same size.
+    pub ink: Option<Vec<u8>>,
 }
 
 /// The piece of the wallpaper that is behind it.
@@ -46,9 +52,10 @@ pub fn behind(f: &Face, p: &wallpaper::Picture) -> Pixels {
     out
 }
 
-pub fn draw(f: &Face, behind: &Pixels) -> Pixels {
+/// The glass, without what is written on it.
+pub fn glass(f: &Face, behind: &Pixels) -> Pixels {
     let (w, h) = f.size;
-    let see = |x: f32, y: f32| {
+    let see = |behind: &Pixels, x: f32, y: f32| {
         let (x, y) = ((x - 0.5).clamp(0.0, w as f32 - 1.0), (y - 0.5).clamp(0.0, h as f32 - 1.0));
         let (x0, y0) = (x as usize, y as usize);
         let (x1, y1, fx, fy) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1), x.fract(), y.fract());
@@ -58,16 +65,31 @@ pub fn draw(f: &Face, behind: &Pixels) -> Pixels {
         })
     };
     let mut out = vec![0u8; w * h * 4];
-    for (mask, cut) in &f.parts {
-        let px = carve(mask, w, h, *cut, see);
-        for (o, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(px.as_chunks::<4>().0) {
-            let rest = 255 - p[3] as u32;
-            for (o, p) in o.iter_mut().zip(p) {
-                *o = (*p as u32 + (*o as u32 * rest + 127) / 255).min(255) as u8;
+    for (mask, cut) in f.parts.iter() {
+        let hazy = (cut.haze > 0).then(|| {
+            let mut p = behind.clone();
+            p.blur(cut.haze);
+            p
+        });
+        let px = carve(mask, w, h, *cut, |x, y, bent| match &hazy {
+            Some(p) => {
+                let (a, b) = (see(p, x, y), see(behind, x, y));
+                [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * bent)
             }
-        }
+            None => see(behind, x, y),
+        });
+        lay(&mut out, &px);
     }
     Pixels { w: w as u32, h: h as u32, bgra: out }
+}
+/// Put one premultiplied picture on another.
+pub fn lay(on: &mut [u8], px: &[u8]) {
+    for (o, p) in on.as_chunks_mut::<4>().0.iter_mut().zip(px.as_chunks::<4>().0).filter(|(_, p)| p[3] > 0) {
+        let rest = 255 - p[3] as u32;
+        for (o, p) in o.iter_mut().zip(p) {
+            *o = (*p as u32 + (*o as u32 * rest + 127) / 255).min(255) as u8;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -83,11 +105,12 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn start() -> Option<Desk> {
+    /// `clicked` hears where the glass was clicked, in pixels of the window. Without it clicks go through.
+    pub fn start(clicked: Option<Post<(i32, i32)>>) -> Option<Desk> {
         let wish = Arc::new(Mutex::new(Wish::default()));
         let (tell, told) = mpsc::channel();
         let theirs = wish.clone();
-        std::thread::Builder::new().name("desk".into()).spawn(move || run(&theirs, &tell)).ok()?;
+        std::thread::Builder::new().name("desk".into()).spawn(move || run(&theirs, &tell, clicked)).ok()?;
         Some(Desk { wish, thread: told.recv().ok()? })
     }
     /// Show this from now on. `fresh`: look at the wallpaper again.
@@ -111,8 +134,11 @@ impl Drop for Desk {
     }
 }
 
-/// The window, for the hook, which is told nothing about it.
-static WINDOW: AtomicIsize = AtomicIsize::new(0);
+thread_local! {
+    /// The window of this thread, for the hook, which is told nothing about it.
+    static WINDOW: Cell<isize> = const { Cell::new(0) };
+    static CLICKED: RefCell<Option<Post<(i32, i32)>>> = const { RefCell::new(None) };
+}
 const SINK: usize = 1;
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -120,6 +146,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         if m == WM_TIMER && w.0 == SINK {
             let _ = KillTimer(Some(h), SINK);
             sink(h);
+            return LRESULT(0);
+        }
+        if m == WM_MOUSEACTIVATE {
+            return LRESULT(MA_NOACTIVATE as isize);
+        }
+        if m == WM_LBUTTONUP {
+            CLICKED.with_borrow(|c| {
+                if let Some(c) = c {
+                    c(((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32));
+                }
+            });
             return LRESULT(0);
         }
         DefWindowProcW(h, m, w, l)
@@ -135,7 +172,7 @@ fn sink(h: HWND) {
     }
 }
 unsafe extern "system" fn front(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
-    let h = WINDOW.load(Relaxed);
+    let h = WINDOW.get();
     if h != 0 {
         // A little later, when the windows have been put in order.
         unsafe { SetTimer(Some(hwnd(h)), SINK, 300, None) };
@@ -146,9 +183,10 @@ fn window() -> Result<HWND> {
         let hi = GetModuleHandleW(None)?;
         let name = w!("SmoothDesk");
         // It may be there already; then this fails and does no harm.
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: name, ..Default::default() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
         let desktop = FindWindowW(w!("Progman"), None).ok();
-        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let through = if CLICKED.with_borrow(|c| c.is_some()) { WINDOW_EX_STYLE(0) } else { WS_EX_TRANSPARENT };
+        let style = WS_EX_LAYERED | through | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let h = CreateWindowExW(style, name, w!(""), WS_POPUP, 0, 0, 0, 0, desktop, None, Some(hi.into()), None)?;
         let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         Ok(h)
@@ -174,7 +212,8 @@ fn put(h: HWND, at: (i32, i32), p: &Pixels) -> Result<()> {
     }
 }
 
-fn run(wish: &Mutex<Wish>, tell: &mpsc::Sender<u32>) {
+fn run(wish: &Mutex<Wish>, tell: &mpsc::Sender<u32>, clicked: Option<Post<(i32, i32)>>) {
+    CLICKED.set(clicked);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let mut m = MSG::default();
@@ -184,6 +223,7 @@ fn run(wish: &Mutex<Wish>, tell: &mpsc::Sender<u32>) {
         let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(front), 0, 0, WINEVENT_OUTOFCONTEXT);
         let mut win = HWND::default();
         let mut wall: Option<Pixels> = None;
+        let mut made: Option<(Parts, Pixels)> = None;
         // Where that piece of the wallpaper is from, and how large.
         let mut place = Default::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -199,21 +239,31 @@ fn run(wish: &Mutex<Wish>, tell: &mpsc::Sender<u32>) {
             if fresh || wall.is_none() || place != (f.at, f.size) {
                 let (x, y, w, h) = f.screen;
                 place = (f.at, f.size);
+                made = None;
                 wall = Some(behind(&f, &wallpaper::current(x + w / 2, y + h / 2)));
             }
             // It goes when Explorer goes.
             if !IsWindow(Some(win)).as_bool() {
                 let Ok(h) = window() else { continue };
                 win = h;
-                WINDOW.store(id(h), Relaxed);
+                WINDOW.set(id(h));
             }
-            if let Some(w) = &wall {
-                let _ = put(win, f.at, &draw(&f, w));
+            let Some(w) = &wall else { continue };
+            if made.as_ref().is_none_or(|m| !Arc::ptr_eq(&m.0, &f.parts)) {
+                made = Some((f.parts.clone(), glass(&f, w)));
             }
+            let Some((_, g)) = &made else { continue };
+            let done = match &f.ink {
+                Some(ink) => {
+                    let mut p = g.clone();
+                    lay(&mut p.bgra, ink);
+                    put(win, f.at, &p)
+                }
+                None => put(win, f.at, g),
+            };
+            let _ = done;
         }
         let _ = UnhookWinEvent(hook);
-        // Another one may have been started already.
-        let _ = WINDOW.compare_exchange(id(win), 0, Relaxed, Relaxed);
         if IsWindow(Some(win)).as_bool() {
             let _ = DestroyWindow(win);
         }

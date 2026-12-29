@@ -233,6 +233,16 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
             l.toggle(tr("Clock on the desktop"), tr("Day and time in glass on the wallpaper, behind all windows"), cfg.look.desk_clock, |c| c.look.desk_clock ^= true);
+            l.toggle(tr("Widgets on the desktop"), tr("Glass tiles at the right edge; the bar leaves out what they show"), cfg.look.desk_widgets, |c| c.look.desk_widgets ^= true);
+            if cfg.look.desk_widgets {
+                let on = cfg.look.tiles;
+                l.toggle(tr("Weather"), "", on.weather, |c| c.look.tiles.weather ^= true);
+                l.toggle(tr("Calendar"), "", on.calendar, |c| c.look.tiles.calendar ^= true);
+                if st.battery.is_some() {
+                    l.toggle(tr("Battery"), "", on.battery, |c| c.look.tiles.battery ^= true);
+                }
+                l.toggle(tr("Music"), "", on.music, |c| c.look.tiles.music ^= true);
+            }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
@@ -322,6 +332,9 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            if !cfg.bar.tray_pins.is_empty() {
+                l.toggle(tr("Next to Wi-Fi and volume"), tr("Instead of an island of its own"), cfg.bar.tray_joined, |c| c.bar.tray_joined ^= true);
+            }
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));

@@ -18,7 +18,7 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let cfg = &st.cfg.bar;
     let apart = cfg.pill_apart();
-    let order: Vec<Island> = cfg.order.iter().copied().filter(|i| !(apart && *i == Island::Pill)).collect();
+    let order: Vec<Island> = cfg.order.iter().copied().filter(|i| !(apart && *i == Island::Pill || cfg.tray_joined && *i == Island::Tray)).collect();
     // What the others are arranged around.
     let heart = if apart { Island::Apps } else { Island::Pill };
     let mid = order.iter().position(|i| *i == heart).unwrap_or(0);
@@ -357,5 +357,24 @@ mod tests {
             let r = at(&st, ctx, x, 767.0, (200.0, 300.0));
             assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.bottom() <= ctx.h);
         }
+    }
+    #[test]
+    fn joined_tray_icons_have_no_island() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let has = |st: &State, ctx: &mut Ctx, i| islands(st, &sh, ctx, None).iter().find(|p| p.0 == i).map(|p| p.1.w);
+        let alone = has(&st, &mut ctx, Island::Status).unwrap();
+        st.cfg.bar.tray_joined = true;
+        assert_eq!(has(&st, &mut ctx, Island::Status), Some(alone));
+        st.cfg.bar.toggle_tray_pin("app:keys:1");
+        let mut icon = smooth_platform::tray::Icon::default();
+        icon.pin_key = "app:keys:1".into();
+        icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+        st.tray.push(icon);
+        st.cfg.bar.tray_joined = false;
+        assert!(has(&st, &mut ctx, Island::Tray).is_some());
+        st.cfg.bar.tray_joined = true;
+        assert!(has(&st, &mut ctx, Island::Tray).is_none());
+        assert!(has(&st, &mut ctx, Island::Status).unwrap() > alone);
     }
 }

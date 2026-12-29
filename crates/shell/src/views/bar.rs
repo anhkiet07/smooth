@@ -145,7 +145,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         }
         // In the middle of a notch that is wider than it needs.
         let mut f = Flow { ui: None, sh, c, x, h };
-        pill(&mut f, st);
+        pill(&mut f, st, ctx);
         x = ((ui.p.area().w - f.x.ceil()) / 2.0).max(0.0).round();
     }
     island(&mut Flow { ui: Some(ui), sh, c, x, h }, st, ctx, i);
@@ -224,6 +224,15 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
 fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth_core::usage::Window)> {
     let seats = smooth_core::usage::seats(&st.cfg.ai, &st.accounts);
     st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
+}
+
+/// One ring for each account, in one another.
+fn limit_rings(ui: &mut Ui, st: &State, r: Rect) {
+    let c = ui.c;
+    for (i, (_, w)) in on_bar(st).take(3).enumerate() {
+        let v = w.used / 100.0;
+        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, st.cfg.ai.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
+    }
 }
 
 pub fn percent(v: f32) -> String {
@@ -350,7 +359,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
-        Island::Pill => return pill(f, st),
+        Island::Pill => return pill(f, st, ctx),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
@@ -369,7 +378,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     s.detail = detail;
                 }
             };
-            if let Some(w) = &st.weather {
+            let seen = st.seen(ctx.monitor);
+            if let Some(w) = st.weather.as_ref().filter(|_| !seen.weather) {
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
                     f.gap(5.0);
@@ -389,7 +399,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
                 f.gap(8.0);
                 f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
-                if let Some(b) = &st.battery {
+                if let Some(b) = st.battery.as_ref().filter(|_| !seen.battery) {
                     f.gap(8.0);
                     let (glyph, number) = battery_colors(&c, b);
                     f.icon(battery_glyph(b), 17.0, glyph);
@@ -399,11 +409,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             });
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
             let (name, opens) = if st.cfg.bar.calendar_at_clock() { (tr("Calendar"), What::Calendar) } else { (tr("Home"), What::Home) };
-            chunk(f, name, now, Act::Toggle(opens), &mut |f| {
-                f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
-                f.gap(7.0);
-                f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
-            });
+            // It is also the way to the calendar, so it only goes while there is another one.
+            if !(seen.clock && seen.calendar) {
+                chunk(f, name, now, Act::Toggle(opens), &mut |f| {
+                    f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
+                    f.gap(7.0);
+                    f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+                });
+            }
+            if st.cfg.bar.tray_joined {
+                tray(f, st, ctx);
+            }
             f.gap(6.0);
             return;
         }
@@ -466,12 +482,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
                 // One small thing, quiet until a limit is nearly used up. The rest is a click away.
                 f.x = (f.h - 24.0) / 2.0;
-                f.add(24.0, |ui, r| {
-                    for (i, (_, w)) in on_bar(st).take(3).enumerate() {
-                        let v = w.used / 100.0;
-                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
-                    }
-                });
+                f.add(24.0, |ui, r| limit_rings(ui, st, r));
                 f.x += (f.h - 24.0) / 2.0;
                 return;
             }
@@ -663,7 +674,7 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
-fn pill(f: &mut Flow, st: &State) {
+fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
     // A notch has room for one line.
     let low = f.h < 40.0;
@@ -720,6 +731,12 @@ fn pill(f: &mut Flow, st: &State) {
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
                 }
             });
+            // Title and artist are on the desktop. What is being sung is not.
+            if st.seen(ctx.monitor).music && line.is_none() {
+                f.gap(26.0);
+                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, if low { 14.0 } else { 20.0 }), music_color(st, &c))));
+                return f.gap(14.0);
+            }
             f.gap(10.0);
             let under = if low { 0.0 } else { f.sh.measure(&t.artist, 11.5, 400, None).0 };
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(under).ceil() + 2.0;

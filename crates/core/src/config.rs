@@ -215,6 +215,23 @@ pub struct Look {
     pub album_colour: bool,
     /// The day and the time in glass letters on the wallpaper of the main screen.
     pub desk_clock: bool,
+    /// Weather, calendar, battery and music in glass on the wallpaper.
+    pub desk_widgets: bool,
+    /// Which of them.
+    pub tiles: Tiles,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tiles {
+    pub weather: bool,
+    pub calendar: bool,
+    pub battery: bool,
+    pub music: bool,
+}
+impl Default for Tiles {
+    fn default() -> Self {
+        Self { weather: true, calendar: true, battery: true, music: true }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -274,6 +291,8 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// They sit among Wi-Fi and volume instead of on an island of their own.
+    pub tray_joined: bool,
 }
 
 impl Bar {
@@ -492,6 +511,8 @@ impl Default for Look {
             marquee: true,
             album_colour: true,
             desk_clock: false,
+            desk_widgets: false,
+            tiles: Tiles::default(),
         }
     }
 }
@@ -533,6 +554,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            tray_joined: false,
         }
     }
 }

@@ -34,6 +34,10 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
+    /// What is on the desktop, and what it is called.
+    Desktop((smooth_core::groups::Contents, Vec<(String, String)>)),
+    /// A click on the groups of apps on the desktop.
+    Group(os::desk::Click),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
@@ -72,7 +76,7 @@ pub enum Msg {
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// A click on the glass on the wallpaper, in pixels of its window.
-    Widget((i32, i32)),
+    Widget(os::desk::Click),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }

@@ -5,6 +5,7 @@ use crate::ui::*;
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{Date, DAY};
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
+use smooth_core::tasks::Task;
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
@@ -25,6 +26,11 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             let cols = n.min(4) as f32;
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
+        }
+        What::Group(id) => {
+            let n = st.group(*id).map_or(1, |g| g.apps.len());
+            let cols = group_columns(n);
+            (cols as f32 * CELL.0 + 24.0, (GROUP_HEAD + n.div_ceil(cols) as f32 * CELL.1 + 12.0).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
@@ -58,6 +64,19 @@ pub fn draw(ui: &mut Ui, w: &What) {
     let i = match w {
         What::Weather => return weather(ui, a),
         What::Windows(id) => return app_windows(ui, id),
+        What::Group(id) => {
+            let Some(g) = st.group(*id) else { return };
+            let (n, a) = (g.apps.len(), ui.p.area());
+            let head = rect(14.0, 12.0, a.w - 28.0, 32.0);
+            if *id == smooth_core::groups::REST {
+                ui.text(st.group_name(&g), head.inset(10.0, 0.0), 15.0, 600, c.text);
+            } else {
+                ui.field(head, Field::Group, tr("Group"), None, 14.0);
+            }
+            let rows = n.div_ceil(group_columns(n)) as f32 * CELL.1;
+            ui.out.body = Some((rect(12.0, GROUP_HEAD, a.w - 24.0, a.h - GROUP_HEAD - 12.0), rows));
+            return;
+        }
         What::Carried(h) => {
             if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
                 preview(ui, w, ui.p.area(), false, None);
@@ -145,22 +164,35 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let tasks = st.tasks_on(ui.ctx.monitor);
             let rest = &tasks[ui.ctx.apps.min(tasks.len())..];
             for (n, t) in rest.iter().enumerate() {
-                let r = rect(12.0 + (n % 5) as f32 * 84.0, 12.0 + (n / 5) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
-                let name = st.app_name(&t.id);
-                let s = ui.spot(r, &name, 14.0, Act::App(t.id.clone()));
-                s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
-                ui.picture(&IconRef::App(t.id.clone()), rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0));
-                ui.center(&name, rect(r.x + 4.0, r.bottom() - 26.0, r.w - 8.0, 18.0), 11.5, 400, c.text);
-                if !t.windows.is_empty() {
-                    let col = if st.alert(t) { c.warn } else { c.accent };
-                    ui.p.fill(rect(r.cx() - 3.0, r.y + 51.0, 6.0, 3.0), 1.5, col);
-                }
+                let r = rect(12.0 + (n % 5) as f32 * CELL.0, 12.0 + (n / 5) as f32 * CELL.1, CELL.0, CELL.1);
+                app_cell(ui, r, &t.id, Some(t), Menu::App(t.id.clone()));
             }
         }
         _ => {}
     }
 }
 
+const CELL: (f32, f32) = (84.0, 86.0);
+const GROUP_HEAD: f32 = 52.0;
+fn group_columns(n: usize) -> usize {
+    if n > 12 {
+        5
+    } else {
+        n.clamp(3, 4)
+    }
+}
+/// An app with its name under it, and a mark if it is open.
+fn app_cell(ui: &mut Ui, r: Rect, id: &str, t: Option<&Task>, menu: Menu) {
+    let (st, c, r) = (ui.st, ui.c, r.inset(2.0, 2.0));
+    let name = st.app_name(id);
+    ui.spot(r, &name, 14.0, Act::App(id.into())).alt = Act::Open(What::Menu(menu));
+    ui.picture(&IconRef::App(id.into()), rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0));
+    ui.center(&name, rect(r.x + 4.0, r.bottom() - 26.0, r.w - 8.0, 18.0), 11.5, 400, c.text);
+    if let Some(t) = t.filter(|t| !t.windows.is_empty()) {
+        let col = if st.alert(t) { c.warn } else { c.accent };
+        ui.p.fill(rect(r.cx() - 3.0, r.y + 51.0, 6.0, 3.0), 1.5, col);
+    }
+}
 fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
     let c = ui.c;
     let r = a.cut_top(80.0);
@@ -523,6 +555,15 @@ pub fn body(ui: &mut Ui, w: &What) {
         for p in &all {
             let r = a.cut_top(plan_height(p, utc(st)));
             plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
+        }
+        return;
+    }
+    if let What::Group(id) = w {
+        let Some(g) = st.group(*id) else { return };
+        let cols = group_columns(g.apps.len());
+        for (n, app) in g.apps.iter().enumerate() {
+            let r = rect((n % cols) as f32 * CELL.0, (n / cols) as f32 * CELL.1, CELL.0, CELL.1);
+            app_cell(ui, r, app, st.tasks.iter().find(|t| t.id == *app), Menu::Group(*id, Some(app.clone())));
         }
         return;
     }

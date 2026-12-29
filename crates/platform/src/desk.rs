@@ -3,7 +3,7 @@
 //! The window belongs to Explorer's desktop, so that "show desktop" does not hide it. That ties the input of its thread
 //! to Explorer's, which is why it has a thread of its own: should Explorer hang, nothing but that window hangs with it.
 use crate::image::Pixels;
-use crate::util::{hwnd, id};
+use crate::util::{hwnd, id, reg_u32};
 use crate::wallpaper;
 use crate::wins::class;
 use crate::Post;
@@ -15,10 +15,13 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Where in the window, in pixels, and whether it was the right button.
+pub type Click = (i32, i32, bool);
 /// Shapes of glass, and how each of them is cut.
 pub type Parts = Arc<Vec<(Vec<f32>, Cut)>>;
 
@@ -32,6 +35,31 @@ pub struct Face {
     pub parts: Parts,
     /// What is written on the glass, premultiplied BGRA of the same size.
     pub ink: Option<Vec<u8>>,
+}
+
+/// Show or hide Explorer's icons. Nothing happens to the files, and a new Explorer shows them again.
+pub fn icons(show: bool) {
+    const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    // Whoever has switched them off in Windows does not want them back.
+    if show && reg_u32(HKEY_CURRENT_USER, ADVANCED, "HideIcons") == Some(1) {
+        return;
+    }
+    let list = |top: HWND| unsafe {
+        let view = FindWindowExW(Some(top), None, w!("SHELLDLL_DefView"), None).ok()?;
+        FindWindowExW(Some(view), None, w!("SysListView32"), None).ok()
+    };
+    // The view is in one of several windows, depending on the wallpaper.
+    for name in [w!("Progman"), w!("WorkerW")] {
+        let mut after = None;
+        while let Ok(top) = unsafe { FindWindowExW(None, after, name, None) } {
+            if let Some(l) = list(top) {
+                unsafe {
+                    let _ = ShowWindowAsync(l, if show { SW_SHOWNA } else { SW_HIDE });
+                }
+            }
+            after = Some(top);
+        }
+    }
 }
 
 /// The piece of the wallpaper that is behind it.
@@ -105,8 +133,8 @@ pub struct Desk {
 }
 
 impl Desk {
-    /// `clicked` hears where the glass was clicked, in pixels of the window. Without it clicks go through.
-    pub fn start(clicked: Option<Post<(i32, i32)>>) -> Option<Desk> {
+    /// `clicked` hears where the glass was clicked. Without it clicks go through.
+    pub fn start(clicked: Option<Post<Click>>) -> Option<Desk> {
         let wish = Arc::new(Mutex::new(Wish::default()));
         let (tell, told) = mpsc::channel();
         let theirs = wish.clone();
@@ -137,7 +165,7 @@ impl Drop for Desk {
 thread_local! {
     /// The window of this thread, for the hook, which is told nothing about it.
     static WINDOW: Cell<isize> = const { Cell::new(0) };
-    static CLICKED: RefCell<Option<Post<(i32, i32)>>> = const { RefCell::new(None) };
+    static CLICKED: RefCell<Option<Post<Click>>> = const { RefCell::new(None) };
 }
 const SINK: usize = 1;
 
@@ -151,10 +179,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         if m == WM_MOUSEACTIVATE {
             return LRESULT(MA_NOACTIVATE as isize);
         }
-        if m == WM_LBUTTONUP {
+        if m == WM_LBUTTONUP || m == WM_RBUTTONUP {
             CLICKED.with_borrow(|c| {
                 if let Some(c) = c {
-                    c(((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32));
+                    c(((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32, m == WM_RBUTTONUP));
                 }
             });
             return LRESULT(0);
@@ -212,7 +240,7 @@ fn put(h: HWND, at: (i32, i32), p: &Pixels) -> Result<()> {
     }
 }
 
-fn run(wish: &Mutex<Wish>, tell: &mpsc::Sender<u32>, clicked: Option<Post<(i32, i32)>>) {
+fn run(wish: &Mutex<Wish>, tell: &mpsc::Sender<u32>, clicked: Option<Post<Click>>) {
     CLICKED.set(clicked);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

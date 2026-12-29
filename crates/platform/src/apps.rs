@@ -2,6 +2,7 @@
 use crate::image::{self, Pixels};
 use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;
+use smooth_core::groups::Contents;
 use smooth_core::removal::{self, Entries, Entry, Remove};
 use smooth_core::tasks::Shortcut;
 use std::path::{Path, PathBuf};
@@ -353,7 +354,7 @@ pub fn launch(id: &str, admin: bool) -> bool {
     if id.starts_with("steam:") {
         return crate::util::open(id);
     }
-    let direct = id.contains(":\\");
+    let direct = id.contains(":\\") || id.starts_with("::");
     if admin && !direct {
         // Only a real program can be started as administrator.
         let (target, args) = behind(id);
@@ -533,6 +534,54 @@ fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
         }
         post(());
     }
+}
+
+/// Things on the desktop that are no files, and whether they are there if nobody has said.
+const SPECIAL: [(&str, bool); 5] = [
+    ("{20D04FE0-3AEA-1069-A2D8-08002B30309D}", false),
+    ("{645FF040-5081-101B-9F08-00AA002F954E}", true),
+    ("{59031A47-3F72-44A7-89C5-5595FE6B30EE}", false),
+    ("{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", false),
+    ("{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", false),
+];
+fn desktop_dirs() -> Vec<PathBuf> {
+    [&FOLDERID_Desktop, &FOLDERID_PublicDesktop].into_iter().filter_map(known_dir).collect()
+}
+/// What Explorer shows on the desktop, and the names it shows.
+fn desktop() -> (Contents, Vec<(String, String)>) {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
+    let dirs = desktop_dirs();
+    let mut items: Vec<String> = SPECIAL.iter().filter(|(id, on)| reg_u32(HKEY_CURRENT_USER, HIDDEN, id).map_or(*on, |v| v == 0)).map(|s| format!("::{}", s.0)).collect();
+    let mut files: Vec<(bool, String)> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let m = f.metadata().ok()?;
+            // Hidden or of the system.
+            (m.file_attributes() & 6 == 0).then(|| (!m.is_dir(), f.path().to_string_lossy().into_owned()))
+        })
+        .collect();
+    files.sort_by_cached_key(|f| (f.0, f.1.rsplit('\\').next().unwrap_or_default().to_lowercase()));
+    items.extend(files.into_iter().map(|f| f.1));
+    let name = |id: &String| unsafe { item(id).ok()?.GetDisplayName(SIGDN_NORMALDISPLAY).ok().map(take) };
+    let names = items.iter().filter_map(|i| Some((i.clone(), name(i)?))).collect();
+    (Contents { dirs: dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect(), items }, names)
+}
+/// Reports what is on the desktop, now and whenever that changes.
+pub fn watch_desktop(post: Post<(Contents, Vec<(String, String)>)>) {
+    crate::util::thread("desktop-watch", move || {
+        let sources = desktop_dirs().iter().filter_map(|d| Source::dir(d, false)).collect();
+        post(desktop());
+        let again: Post<()> = std::sync::Arc::new(move |()| {
+            // Files often come in several steps.
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            post(desktop());
+        });
+        wait_loop(sources, None, again);
+    });
 }
 
 /// Reports whenever apps are installed or removed; sleeps in between.

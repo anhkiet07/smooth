@@ -243,6 +243,7 @@ fn rows(l: &mut List, p: Page) {
                 }
                 l.toggle(tr("Music"), "", on.music, |c| c.look.tiles.music ^= true);
             }
+            l.toggle(tr("Groups instead of desktop icons"), tr("Glass tiles with apps and files; what is in no group has a tile too"), cfg.look.desk_groups, |c| c.look.desk_groups ^= true);
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));

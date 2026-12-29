@@ -1,5 +1,6 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
+use crate::acts::At;
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
@@ -165,6 +166,9 @@ pub struct Run {
     pub screens: u32,
 }
 
+/// A window on the desktop, its glass, and what that was made for.
+type OnDesk = (os::desk::Desk, crate::desk::Glass, crate::desk::MadeFor);
+
 pub struct App {
     pub gfx: Rc<Gfx>,
     pub st: State,
@@ -184,7 +188,10 @@ pub struct App {
     /// The clock on the wallpaper, while it is wanted.
     desk: Option<os::desk::Desk>,
     /// The widgets there, their glass, and what that was made for.
-    widgets: Option<(os::desk::Desk, crate::desk::Glass, crate::desk::MadeFor)>,
+    widgets: Option<OnDesk>,
+    /// The groups of apps, in the same way.
+    groups: Option<OnDesk>,
+    desk_watched: bool,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -324,6 +331,8 @@ impl App {
             walls: HashMap::new(),
             desk: None,
             widgets: None,
+            groups: None,
+            desk_watched: false,
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
@@ -469,6 +478,10 @@ impl App {
         if self.dirty != 0 {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
+            if dirty & topic::ICONS != 0 {
+                // First, as the refresh fetches the pictures that are missing here.
+                self.groups(false);
+            }
             self.refresh(dirty);
             if dirty & (topic::CLOCK | topic::AGENDA | topic::WEATHER | topic::POWER | topic::MEDIA) != 0 {
                 self.widgets(false);
@@ -868,6 +881,8 @@ impl App {
                 self.reserve();
                 self.desk(false);
                 self.widgets(false);
+                self.groups(false);
+                self.desk_icons();
                 self.after(Tick::Cover, 1500);
             }
             Ev::Strip => {
@@ -1122,7 +1137,14 @@ impl App {
                 self.mend_pins();
                 self.windows();
                 self.refresh_search();
-                self.dirty |= topic::APPS | topic::SEARCH;
+                self.dirty |= topic::APPS | topic::SEARCH | topic::ICONS;
+            }
+            Msg::Desktop((here, names)) => {
+                st.names.extend(names);
+                if st.desktop != here {
+                    st.desktop = here;
+                    self.dirty |= topic::ICONS;
+                }
             }
             Msg::AppsChanged => {
                 self.apps_changed(1200);
@@ -1141,6 +1163,7 @@ impl App {
                         c.bar.pins = bar.or(c.bar.pins.take());
                     });
                 }
+                self.set(|c| c.look.take_out(&id));
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH | topic::ICONS;
@@ -1239,12 +1262,21 @@ impl App {
                 self.dirty |= topic::WALL;
                 self.desk(true);
                 self.widgets(true);
+                self.groups(true);
             }
             Msg::Wallpapers(v) => {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
             }
-            Msg::Widget((x, y)) => {
+            Msg::Group((x, y, right)) => {
+                let Some(s) = self.screens.first() else { return };
+                let units = (s.m.w as f32 / s.scale, s.m.h as f32 / s.scale);
+                let (x, y, m, at) = (x as f32 / s.scale, y as f32 / s.scale, s.m.id, crate::desk::stand(units));
+                let Some((a, r)) = crate::desk::hit_group(&self.st, units, x, y, right) else { return };
+                self.act(a, At { monitor: m, slot: Slot::Pop, from: r.offset(at.0, at.1), x: x + at.0, y: y + at.1 });
+            }
+            Msg::Widget((_, _, true)) => {}
+            Msg::Widget((x, y, _)) => {
                 let Some(s) = self.screens.first() else { return };
                 let (x, y, m) = (x as f32 / s.scale, y as f32 / s.scale, s.m.id);
                 match crate::desk::hit(&self.st, x, y) {
@@ -1326,16 +1358,45 @@ impl App {
             return;
         };
         let (screen, scale) = ((s.m.x, s.m.y, s.m.w, s.m.h), s.scale);
-        let made_for = (scale, crate::desk::tiles(&self.st).iter().map(|t| t.1).collect(), self.st.pal.tint.0, self.st.cfg.look.tint);
-        if self.widgets.as_ref().is_none_or(|w| w.2 != made_for) {
-            let Ok(glass) = crate::desk::sheet(&self.gfx, &self.st, scale) else { return };
-            let desk = self.widgets.take().map(|w| w.0).or_else(|| os::desk::Desk::start(Some(self.link.post(Msg::Widget))));
-            self.widgets = desk.map(|d| (d, glass, made_for));
-        }
+        let tiles = crate::desk::tiles(&self.st).iter().map(|t| t.1).collect();
+        let was = self.widgets.take();
+        self.widgets = self.on_glass(was, tiles, scale, Msg::Widget);
         let Some((desk, glass, _)) = &self.widgets else { return };
         if let Ok(face) = crate::desk::widgets(&self.gfx, &self.st, glass, screen, scale) {
             desk.show(face, fresh);
         }
+    }
+    fn groups(&mut self, fresh: bool) {
+        let Some(s) = self.screens.first().filter(|_| !self.st.groups().is_empty()) else {
+            self.groups = None;
+            return;
+        };
+        let (screen, scale) = ((s.m.x, s.m.y, s.m.w, s.m.h), s.scale);
+        let tiles = crate::desk::groups(&self.st, (screen.2 as f32 / scale, screen.3 as f32 / scale)).iter().map(|t| t.1).collect();
+        let was = self.groups.take();
+        self.groups = self.on_glass(was, tiles, scale, Msg::Group);
+        let Some((desk, glass, _)) = &self.groups else { return };
+        if let Ok(face) = crate::desk::group_face(&self.gfx, &self.st, glass, screen, scale) {
+            desk.show(face, fresh);
+        }
+    }
+    /// The window with these tiles, and new glass for them if the old one does not fit any more.
+    fn on_glass(&self, was: Option<OnDesk>, tiles: Vec<Rect>, scale: f32, clicked: fn(os::desk::Click) -> Msg) -> Option<OnDesk> {
+        let made_for = (scale, tiles, self.st.pal.tint.0, self.st.cfg.look.tint);
+        if was.as_ref().is_some_and(|w| w.2 == made_for) {
+            return was;
+        }
+        let Ok(glass) = crate::desk::sheet(&self.gfx, &self.st, &made_for.1, scale) else { return was };
+        let desk = was.map(|w| w.0).or_else(|| os::desk::Desk::start(Some(self.link.post(clicked))))?;
+        Some((desk, glass, made_for))
+    }
+    /// Open a group above its tile.
+    pub fn open_group(&mut self, id: u32) {
+        let Some(s) = self.screens.first() else { return };
+        let units = (s.m.w as f32 / s.scale, s.m.h as f32 / s.scale);
+        let (at, m) = (crate::desk::stand(units), s.m.id);
+        let Some((_, r)) = crate::desk::groups(&self.st, units).into_iter().find(|g| g.0 == id) else { return };
+        self.open(What::Group(id), Some(m), Some(r.offset(at.0, at.1)));
     }
     pub fn wallpaper(&self) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
@@ -1465,7 +1526,18 @@ impl App {
             taskbar::give_back(Duration::ZERO);
             self.st.tray.clear();
         }
+        self.desk_icons();
         self.reserve();
+    }
+    /// Groups stand where Windows has its icons.
+    fn desk_icons(&mut self) {
+        let on = self.st.cfg.look.desk_groups;
+        if on && !std::mem::replace(&mut self.desk_watched, true) {
+            os::apps::watch_desktop(self.link.post(Msg::Desktop));
+        }
+        if !self.run.trial {
+            taskbar::icons(!on);
+        }
     }
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
@@ -1893,6 +1965,11 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
+            What::Group(id) => {
+                self.st.naming = *id;
+                let name = self.st.cfg.look.group(*id).map_or("", |g| &g.name);
+                self.st.drafts.insert(Field::Group, TextBox::new(name));
+            }
             What::Calendar => (self.st.day, self.st.month, self.st.pull, self.st.glide) = (self.st.today(), true, 0.0, None),
             What::Home => {
                 self.st.day = self.st.today();
@@ -2343,6 +2420,12 @@ impl App {
         if (was.look.desk_clock, &was.look.font, was.general.clock, &was.general.language) != (now.look.desk_clock, &now.look.font, now.general.clock, &now.general.language) {
             self.desk(false);
         }
+        if matches!(self.panel(), Some(What::Group(id)) if self.st.group(*id).is_none()) {
+            self.close(true);
+        }
+        if was.look.desk_groups != now.look.desk_groups {
+            self.desk_icons();
+        }
         self.watch_devices();
         if was.feeds.lyrics != now.feeds.lyrics {
             self.st.lyrics = None;
@@ -2429,7 +2512,7 @@ impl App {
         keys::stop();
         tray::stop();
         self.screens.clear();
-        (self.desk, self.widgets) = (None, None);
+        (self.desk, self.widgets, self.groups) = (None, None, None);
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
         }

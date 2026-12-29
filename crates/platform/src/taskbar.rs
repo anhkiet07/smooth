@@ -166,6 +166,10 @@ pub fn cover_again() {
         }
     });
 }
+/// Show or hide the icons on the desktop, after whatever was asked for before.
+pub fn icons(show: bool) {
+    ask(move || crate::desk::icons(show));
+}
 /// Put everything back, without waiting for Explorer longer than that. The guard does what is not done by then.
 pub fn give_back(time: Duration) {
     ask(restore);
@@ -175,6 +179,7 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
+    crate::desk::icons(true);
     let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
     if bars.is_empty() {

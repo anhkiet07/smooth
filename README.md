@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-4">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<p align="center"><a href="https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-5">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
 > **This is a fork.** It is [Smooth](https://github.com/fursonek/smooth) 0.6.0 by fursonek, changed in December 2026:
 > - the pill can stand on its own at the top of the screen while the bar stays at the bottom. This is the work of
@@ -14,14 +14,17 @@
 >   to a thin line that brings it back;
 > - it tells for a moment when the charger, a Bluetooth device or Caps Lock changes, and can show the lyrics of the song. Lyrics are
 >   off until you switch them on, see [Privacy](#privacy);
-> - glass tiles on the desktop show the weather, the calendar, the battery and the music, next to a large glass clock. Both are off until
->   you switch them on under *Settings → Appearance*;
+> - glass tiles on the desktop show the weather, the calendar, the battery and the music, next to a large glass clock;
+> - groups of apps and files, in the way of a phone, can take the place of the icons on the desktop. The groups, the tiles and the
+>   clock are off until you switch them on under *Settings → Appearance*;
 > - the month can be pulled up and down or turned with the wheel, and the battery is green at the charger;
 > - looking for new versions is off from the start, because updates come from the original and would replace this one.
 >
-> [Download this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-4), or build it with `cargo build --release`. The original is
+> [Download this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-5), or build it with `cargo build --release`. The original is
 > [over there](https://github.com/fursonek/smooth/releases/latest). To get the pill at the top, choose *Settings → Bar → Pill →
 > Alone at the top*.
+
+![The desktop: groups of apps and files at the left, the glass clock, the widgets at the right, the pill at the top and the bar at the bottom](docs/images/desktop.jpg)
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
@@ -79,6 +82,11 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 **Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
 
+**Groups on the desktop** take the place of its icons (*Settings → Appearance → Groups instead of desktop icons*, off by default). A click on
+an icon in a tile opens that app, file or folder; a click on the name of the group opens all of it, and there the name can be changed. Right-click an app on the bar,
+in Start or in a tile to put it into a group, start a new one, or take it out. Whatever is on the desktop and in no group has a tile of its own, so a
+new file does not get lost. Your files stay where they are: the icons of Windows are only hidden, and are back when you switch this off or quit Smooth.
+
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area. Pinned ones can sit on the bar next to
 Wi-Fi and volume.
@@ -133,7 +141,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [release of this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-4). It is one file:
+Download `smooth.exe` from the [release of this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-5). It is one file:
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken

@@ -219,6 +219,9 @@ pub struct Look {
     pub desk_widgets: bool,
     /// Which of them.
     pub tiles: Tiles,
+    /// Groups of apps and files in glass tiles, in place of the icons on the desktop.
+    pub desk_groups: bool,
+    pub groups: Vec<crate::groups::Group>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -513,6 +516,8 @@ impl Default for Look {
             desk_clock: false,
             desk_widgets: false,
             tiles: Tiles::default(),
+            desk_groups: false,
+            groups: vec![],
         }
     }
 }
@@ -654,6 +659,7 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        self.look.sweep_groups();
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         self.bar.pill_width = if self.bar.pill_width.is_finite() { self.bar.pill_width.clamp(Bar::PILL_WIDTH_MIN, Bar::PILL_WIDTH_MAX).round() } else { 224.0 };

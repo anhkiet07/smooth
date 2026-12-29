@@ -29,6 +29,20 @@ pub fn question(st: &State, id: &str) -> String {
     };
     tr("Uninstall {}?").replace("{}", &name)
 }
+/// The groups on the desktop an app can go into, or the way out of the one it is in.
+fn grouping(st: &State, id: &str) -> Vec<Option<Item>> {
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
+    if !st.cfg.look.desk_groups {
+        return vec![];
+    }
+    if st.cfg.look.group_of(id).is_some() {
+        return vec![i(g::CLOSE, tr("Take out of the group"), Act::Ungroup(id.into()))];
+    }
+    let to = |x: &smooth_core::groups::Group| i(g::FOLDER, &tr("Add to {}").replace("{}", st.group_name(x)), Act::Group(id.into(), Some(x.id)));
+    let mut v: Vec<_> = st.cfg.look.groups.iter().take(6).map(to).collect();
+    v.push(i(g::ADD, tr("New group on the desktop"), Act::Group(id.into(), None)));
+    v
+}
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
@@ -56,6 +70,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
             v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
             v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
+            let more = grouping(st, id);
+            v.extend((!more.is_empty()).then_some(None));
+            v.extend(more);
             if open {
                 v.push(None);
                 v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
@@ -72,9 +89,28 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            let more = grouping(st, id);
+            v.extend((!more.is_empty()).then_some(None));
+            v.extend(more);
             if !gone.is_empty() {
                 v.push(None);
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
+            }
+            v
+        }
+        Menu::Group(id, app) => {
+            let mut v = vec![];
+            if let Some(a) = app {
+                v = vec![i(g::WINDOW, tr("Open"), Act::App(a.clone()))];
+                if a.contains(":\\") {
+                    v.push(i(g::FOLDER, tr("Show in folder"), Act::Reveal(a.clone())));
+                }
+                v.extend(grouping(st, a));
+                v.push(None);
+            }
+            v.push(i(g::APPS, tr("Open the group"), Act::Open(What::Group(*id))));
+            if *id != smooth_core::groups::REST {
+                v.push(bad(g::DELETE, tr("Delete the group"), Act::DropGroup(*id)));
             }
             v
         }

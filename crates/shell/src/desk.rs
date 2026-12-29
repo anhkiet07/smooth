@@ -1,6 +1,7 @@
 //! What stands on the wallpaper, in glass: the day and the time, and a few tiles.
-use crate::state::{Act, Seen, State, What};
-use crate::ui::g;
+use crate::layout::{MARGIN, STRIP};
+use crate::state::{Act, Menu, Seen, State, What};
+use crate::ui::{g, letter};
 use crate::views::bar::{battery_colors, battery_glyph, degrees, sky_glyph};
 use crate::views::widgets::sky_name;
 use smooth_compose::{Align, Gfx, Painter, TextStyle};
@@ -123,12 +124,12 @@ pub type Glass = smooth_platform::desk::Parts;
 /// What it was made for: scale, where the tiles are, tint and how much of it.
 pub type MadeFor = (f32, Vec<Rect>, Color, f32);
 
-fn extent(st: &State) -> (f32, f32) {
-    (WIDE + 2.0 * EDGE, tiles(st).last().map_or(0.0, |t| t.1.bottom()) + EDGE)
+fn extent(tiles: &[Rect]) -> (f32, f32) {
+    tiles.iter().fold((0.0, 0.0), |a: (f32, f32), r| (a.0.max(r.right() + EDGE), a.1.max(r.bottom() + EDGE)))
 }
-pub fn sheet(gfx: &Gfx, st: &State, scale: f32) -> Result<Glass> {
-    let (w, h) = extent(st);
-    let px = gfx.offscreen((w * scale) as u32, (h * scale) as u32, scale, |p| tiles(st).iter().for_each(|t| p.fill(t.1, ROUND, Color::WHITE)))?;
+pub fn sheet(gfx: &Gfx, st: &State, tiles: &[Rect], scale: f32) -> Result<Glass> {
+    let (w, h) = extent(tiles);
+    let px = gfx.offscreen((w * scale) as u32, (h * scale) as u32, scale, |p| tiles.iter().for_each(|r| p.fill(*r, ROUND, Color::WHITE)))?;
     let mask = px.as_chunks::<4>().0.iter().map(|p| p[3] as f32 / 255.0).collect();
     let t = st.pal.tint.0;
     let s = |v: f32| v * scale;
@@ -137,10 +138,11 @@ pub fn sheet(gfx: &Gfx, st: &State, scale: f32) -> Result<Glass> {
     Ok(Arc::new(vec![(mask, Cut { bezel: s(15.0), depth: s(15.0), line: s(1.0), milk: 0.03, tone, haze: s(9.0) as usize, shadow: s(9.0) })]))
 }
 pub fn widgets(gfx: &Gfx, st: &State, glass: &Glass, screen: (i32, i32, i32, i32), scale: f32) -> Result<Face> {
-    let (w, h) = extent(st);
+    let tiles = tiles(st);
+    let (w, h) = extent(&tiles.iter().map(|t| t.1).collect::<Vec<_>>());
     let size = ((w * scale) as u32, (h * scale) as u32);
     let ink = gfx.offscreen(size.0, size.1, scale, |p| {
-        for (what, r) in tiles(st) {
+        for (what, r) in tiles {
             let a = r.inset(PAD.0, PAD.1);
             match what {
                 What::Weather => weather(p, st, a),
@@ -151,6 +153,89 @@ pub fn widgets(gfx: &Gfx, st: &State, glass: &Glass, screen: (i32, i32, i32, i32
         }
     })?;
     Ok(Face { at: corner(screen, scale), size: (size.0 as usize, size.1 as usize), screen, parts: glass.clone(), ink: Some(ink) })
+}
+
+/// How many groups stand next to each other, as long as there is room below.
+const ACROSS: usize = 2;
+const ICON: f32 = 50.0;
+const APART: f32 = 14.0;
+
+/// The groups and their tiles in a window of their own, where the icons of the desktop would be.
+pub fn groups(st: &State, screen: (f32, f32)) -> Vec<(u32, Rect)> {
+    let all = st.groups();
+    let foot = if st.cfg.bar.edge == smooth_core::config::Edge::Bottom { STRIP } else { MARGIN };
+    let room = screen.1 - stand(screen).1 - EDGE - foot;
+    let down = (((room + GAP) / (TILE + GAP)) as usize).max(1);
+    let across = all.len().div_ceil(down).max(ACROSS);
+    let at = |n: usize| EDGE + n as f32 * (TILE + GAP);
+    all.iter().enumerate().map(|(i, g)| (g.id, rect(at(i % across), at(i / across), TILE, TILE))).collect()
+}
+/// The places for four pictures under the name.
+fn cells(r: Rect) -> [Rect; 4] {
+    let side = 2.0 * ICON + APART;
+    let (x, y) = (r.cx() - side / 2.0, r.bottom() - side - 12.0);
+    [0, 1, 2, 3].map(|i| rect(x + (i % 2) as f32 * (ICON + APART), y + (i / 2) as f32 * (ICON + APART), ICON, ICON))
+}
+/// How many of them are an app: with more than four the last place stands for the rest.
+fn single(n: usize) -> usize {
+    if n > 4 {
+        3
+    } else {
+        n
+    }
+}
+/// The app at this point of the group, if there is one.
+fn app_at(st: &State, id: u32, r: Rect, x: f32, y: f32) -> Option<String> {
+    let apps = st.group(id)?.apps;
+    let i = cells(r).iter().take(single(apps.len())).position(|c| c.inset(-5.0, -5.0).contains(x, y))?;
+    apps.get(i).cloned()
+}
+/// What a click at this point of their window does, and on which tile.
+pub fn hit_group(st: &State, screen: (f32, f32), x: f32, y: f32, right: bool) -> Option<(Act, Rect)> {
+    let (id, r) = groups(st, screen).into_iter().find(|t| t.1.contains(x, y))?;
+    let act = match app_at(st, id, r, x, y) {
+        app if right => Act::Open(What::Menu(Menu::Group(id, app))),
+        Some(app) => Act::App(app),
+        None => Act::Toggle(What::Group(id)),
+    };
+    Some((act, r))
+}
+/// Where their window begins on the screen, in units: at the left, as high as the widgets are at the right.
+pub fn stand(screen: (f32, f32)) -> (f32, f32) {
+    (RIGHT - EDGE, screen.1 * DOWN + 14.0 - EDGE)
+}
+pub fn group_face(gfx: &Gfx, st: &State, glass: &Glass, screen: (i32, i32, i32, i32), scale: f32) -> Result<Face> {
+    let units = (screen.2 as f32 / scale, screen.3 as f32 / scale);
+    let tiles = groups(st, units);
+    let (w, h) = extent(&tiles.iter().map(|t| t.1).collect::<Vec<_>>());
+    let size = ((w * scale) as u32, (h * scale) as u32);
+    let ink = gfx.offscreen(size.0, size.1, scale, |p| tiles.iter().for_each(|(id, r)| group(p, st, *id, *r)))?;
+    let (x, y) = stand(units);
+    let at = (screen.0 + (x * scale) as i32, screen.1 + (y * scale) as i32);
+    Ok(Face { at, size: (size.0 as usize, size.1 as usize), screen, parts: glass.clone(), ink: Some(ink) })
+}
+fn group(p: &Painter, st: &State, id: u32, r: Rect) {
+    let Some(g) = st.group(id) else { return };
+    say(p, st.group_name(&g), rect(r.x + 14.0, r.y + 10.0, r.w - 28.0, 20.0), 13.0, 600, st.pal.text, Align::Center);
+    let (cells, one) = (cells(r), single(g.apps.len()));
+    for (a, c) in g.apps.iter().zip(cells).take(one) {
+        app(p, st, a, c);
+    }
+    if g.apps.len() > one {
+        let c = cells[3];
+        p.fill(c, c.h * 0.26, st.pal.card);
+        let s = c.w * 0.36;
+        for (i, a) in g.apps[one..].iter().take(4).enumerate() {
+            let (x, y) = ((i % 2) as f32, (i / 2) as f32);
+            app(p, st, a, rect(c.x + c.w * 0.11 + x * (s + c.w * 0.06), c.y + c.h * 0.11 + y * (s + c.h * 0.06), s, s));
+        }
+    }
+}
+fn app(p: &Painter, st: &State, id: &str, r: Rect) {
+    match st.icon(st.cfg.bar.icons.get(id).map_or(id, |i| i)) {
+        Some(b) => p.image_fit(&b, r, 1.0),
+        None => letter(p, &st.pal, &st.app_name(id), r),
+    }
 }
 
 fn say(p: &Painter, s: &str, r: Rect, size: f32, weight: u16, color: Color, align: Align) {
@@ -336,6 +421,44 @@ mod tests {
         assert!(matches!(hit(&st, b.cx(), b.cy()), Some(Act::Media(_))));
         assert!(matches!(hit(&st, r.x + 20.0, r.cy()), Some(Act::Open(What::Home))));
         assert!(hit(&st, 1.0, 1.0).is_none());
+    }
+    #[test]
+    fn groups_stand_in_rows() {
+        let (mut st, screen) = (state(), (1536.0, 960.0));
+        st.cfg.look.desk_groups = true;
+        assert!(groups(&st, screen).is_empty());
+        for n in 0..8 {
+            st.cfg.look.put(&format!("a{n}"), None);
+        }
+        let v = groups(&st, screen);
+        assert_eq!((v[1].1.y, v[2].1.x), (EDGE, EDGE));
+        let low = |v: &[(u32, Rect)], h: f32| stand((1536.0, h)).1 + v.last().unwrap().1.bottom();
+        assert!(low(&v, 960.0) <= 960.0 - STRIP);
+        // Where there is no room below they go to the side.
+        let v = groups(&st, (1366.0, 700.0));
+        assert_eq!(v[2].1.y, EDGE);
+        assert!(low(&v, 700.0) <= 700.0 - STRIP);
+        st.cfg.look.desk_groups = false;
+        assert!(groups(&st, screen).is_empty());
+    }
+    #[test]
+    fn a_click_starts_the_app_or_opens_the_group() {
+        let mut st = state();
+        st.cfg.look.desk_groups = true;
+        for a in ["a", "b", "c", "d"] {
+            st.cfg.look.put(a, st.cfg.look.group(1).map(|g| g.id));
+        }
+        let r = groups(&st, (1536.0, 960.0))[0].1;
+        let last = cells(r)[3];
+        let click = |st: &State, x, y, right| hit_group(st, (1536.0, 960.0), x, y, right).map(|h| h.0);
+        assert!(matches!(click(&st, last.cx(), last.cy(), false), Some(Act::App(a)) if a == "d"));
+        assert!(matches!(click(&st, r.cx(), r.y + 12.0, false), Some(Act::Toggle(What::Group(1)))));
+        assert!(matches!(click(&st, last.cx(), last.cy(), true), Some(Act::Open(What::Menu(Menu::Group(1, Some(a))))) if a == "d"));
+        // With one more the last place is no app any longer.
+        st.cfg.look.put("e", Some(1));
+        assert!(matches!(click(&st, last.cx(), last.cy(), false), Some(Act::Toggle(What::Group(1)))));
+        assert!(matches!(click(&st, last.cx(), last.cy(), true), Some(Act::Open(What::Menu(Menu::Group(1, None))))));
+        assert!(click(&st, 1.0, 1.0, false).is_none());
     }
     #[test]
     fn other_screens_keep_everything() {

@@ -115,6 +115,12 @@ pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect 
     let y = if edge_at(st, ctx, from.cy()) == Edge::Bottom { from.y.min(bottom + 3.0) - gap - s.1 } else { from.bottom().max(MARGIN + bar::PILL_H - 3.0) + gap };
     rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
+/// To the right of `from`, or to its left where there is no room, never off the screen.
+pub fn beside(ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
+    let right = from.right() + gap;
+    let x = if right + s.0 > ctx.w - MARGIN { from.x - gap - s.0 } else { right };
+    rect(x.max(MARGIN), from.y.min(ctx.h - STRIP - s.1).max(MARGIN), s.0, s.1)
+}
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     let bottom = edge_at(st, ctx, y) == Edge::Bottom;

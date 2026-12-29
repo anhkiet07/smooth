@@ -49,6 +49,7 @@ impl App {
             }
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
+            Act::Open(What::Group(id)) => self.open_group(id),
             Act::Open(w) => {
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
@@ -61,7 +62,7 @@ impl App {
                 } else if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (floats(&self.st, &w) || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let from = (floats(&self.st, &w) || matches!(w, What::Group(_) | What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -72,6 +73,17 @@ impl App {
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
             Act::NewWindow(id) => self.launch(id, false),
+            Act::Group(app, into) => {
+                let mut id = None;
+                self.set(|c| id = c.look.put(&app, into));
+                if let Some(id) = id.filter(|_| into.is_none()) {
+                    // A new one has no name yet.
+                    self.open_group(id);
+                    self.set_field(Some(Field::Group));
+                }
+            }
+            Act::Ungroup(app) => self.set(|c| c.look.take_out(&app)),
+            Act::DropGroup(id) => self.set(|c| c.look.groups.retain(|g| g.id != id)),
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
                 if !v.contains(&id) {
@@ -611,7 +623,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Group => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -621,6 +633,10 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Group => {
+                let id = self.st.naming;
+                self.set(|c| c.look.groups.iter_mut().filter(|g| g.id == id).for_each(|g| g.name.clone_from(&t)))
+            }
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

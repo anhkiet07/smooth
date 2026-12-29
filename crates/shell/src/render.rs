@@ -42,13 +42,25 @@ pub fn run(args: &[String]) -> Result<()> {
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "desk" {
-            // The clock on the wallpaper, on a whole screen.
+            // Everything on the wallpaper, on a whole screen.
+            on_the_desktop(&mut st);
             let (w, h) = ((1536.0 * scale) as u32, (960.0 * scale) as u32);
             let f = crate::desk::face(&gfx, &st, (0, 0, w as i32, h as i32), scale)?;
             let wall = val("wall").map_or(os::wallpaper::Picture::Colour(0, 0, 0), |p| os::wallpaper::Picture::File(p.into()));
             let mut all = os::wallpaper::pixels(&wall, w, h);
-            let tiles = crate::desk::widgets(&gfx, &st, &crate::desk::sheet(&gfx, &st, scale)?, (0, 0, w as i32, h as i32), scale)?;
-            for f in [f, tiles] {
+            let screen = (0, 0, w as i32, h as i32);
+            let glass = |tiles: Vec<Rect>| crate::desk::sheet(&gfx, &st, &tiles, scale);
+            let tiles = crate::desk::widgets(&gfx, &st, &glass(crate::desk::tiles(&st).iter().map(|t| t.1).collect())?, screen, scale)?;
+            let sheet = glass(crate::desk::groups(&st, (1536.0, 960.0)).iter().map(|t| t.1).collect())?;
+            // The first time finds out which pictures are needed.
+            crate::desk::group_face(&gfx, &st, &sheet, screen, scale)?;
+            let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
+            for k in wanted {
+                let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                st.icons.borrow_mut().insert(k, i);
+            }
+            let groups = crate::desk::group_face(&gfx, &st, &sheet, screen, scale)?;
+            for f in [f, tiles, groups] {
                 let mut glass = os::desk::glass(&f, &os::desk::behind(&f, &wall));
                 if let Some(ink) = &f.ink {
                     os::desk::lay(&mut glass.bgra, ink);
@@ -104,6 +116,23 @@ pub fn run(args: &[String]) -> Result<()> {
             eprintln!("does not fit: {s}");
         }
         Ok(())
+    }
+}
+
+/// Widgets and some groups of what comes with Windows.
+fn on_the_desktop(st: &mut State) {
+    st.cfg.look.desk_widgets = true;
+    st.cfg.look.groups.clear();
+    let store = |n: &str| format!("Microsoft.{n}_8wekyb3d8bbwe!App");
+    let file = |n: &str| format!(r"C:\Windows\{n}");
+    let groups = [
+        ("Work", vec![store("WindowsNotepad"), store("WindowsCalculator"), store("WindowsTerminal"), store("Todos"), store("MicrosoftStickyNotes")]),
+        ("Pictures", vec![store("Paint"), store("WindowsCamera"), store("ScreenSketch")]),
+        ("Everyday", vec![store("WindowsAlarms"), store("WindowsMaps"), store("BingWeather"), store("YourPhone")]),
+        ("Files", vec!["Microsoft.Windows.Explorer".into(), file("System32"), file("win.ini"), file("Media"), file("Fonts"), file("Web")]),
+    ];
+    for (n, (name, apps)) in groups.into_iter().enumerate() {
+        st.cfg.look.groups.push(smooth_core::groups::Group { id: n as u32 + 1, name: name.into(), apps });
     }
 }
 
@@ -181,6 +210,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
+        "group" => {
+            st.drafts.insert(Field::Group, smooth_core::edit::TextBox::new("Work"));
+            What::Group(1)
+        }
+        "menu-group" => What::Menu(Menu::Group(1, Some("Notes".into()))),
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
             st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
@@ -256,6 +290,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             };
             (st.cfg.bar.pill, st.cfg.bar.pill_shape, st.cfg.bar.pill_join) = (PillAt::Top, shape, shape == PillShape::Notch);
             st.code = None;
+            if name == "bar-desk-island" {
+                // What it leaves out when the desktop says it.
+                st.main = 1;
+                st.on_desk = Seen { clock: true, weather: true, calendar: true, battery: true, music: true };
+            }
             if name.starts_with("bar") {
                 return Some(vec![]);
             }
@@ -622,6 +661,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         .enumerate()
         .map(|(i, id)| Task { id: id.clone(), windows: if i % 2 == 0 { (0..1 + i as isize / 3).map(|k| (i * 10) as isize + k + 1).collect() } else { vec![] }, pinned: i < 5 })
         .collect();
+    for (n, id) in ids.iter().enumerate() {
+        st.cfg.look.put(id, (n > 0).then_some(1).filter(|_| n < 5).or((n > 5).then_some(2)));
+    }
+    st.cfg.look.desk_groups = true;
+    if let [work, more] = &mut st.cfg.look.groups[..] {
+        (work.name, more.name) = ("Work".into(), "Play".into());
+    }
     for t in &st.tasks {
         for w in &t.windows {
             st.owner.insert(*w, t.id.clone());

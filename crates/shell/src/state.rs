@@ -6,6 +6,7 @@ use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::groups::Group;
 use smooth_core::ics::Event;
 use smooth_core::lyrics::Song;
 use smooth_core::release::{Release, Version};
@@ -42,6 +43,8 @@ pub enum What {
     Calendar,
     /// The windows of one app.
     Windows(String),
+    /// The apps of a group on the desktop.
+    Group(u32),
     /// One of them, taken from there by the pointer.
     Carried(isize),
     Menu(Menu),
@@ -64,6 +67,8 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    /// A group on the desktop, and the app in it that was clicked.
+    Group(u32, Option<String>),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -111,6 +116,8 @@ pub enum Field {
     WifiPassword,
     Town,
     Github,
+    /// The name of a group.
+    Group,
     Calendar,
     /// A file or address with limits.
     Limits,
@@ -167,6 +174,10 @@ pub enum Act {
     NewWindow(String),
     Pin(String),
     Unpin(String),
+    /// Into a group on the desktop, or a new one.
+    Group(String, Option<u32>),
+    Ungroup(String),
+    DropGroup(u32),
     StartPin(String, bool),
     Uninstall(String),
     HideApp(String),
@@ -453,6 +464,9 @@ pub struct State {
     pub glide: Option<(f32, Instant)>,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
+    pub desktop: smooth_core::groups::Contents,
+    /// The group whose name is in the field.
+    pub naming: u32,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -561,6 +575,8 @@ impl State {
             glide: None,
             drafts: Default::default(),
             field: None,
+            desktop: Default::default(),
+            naming: 0,
             results: vec![],
             clips: vec![],
             sort: Sort::All,
@@ -621,6 +637,26 @@ impl State {
             return a.name.clone();
         }
         self.names.get(id).cloned().unwrap_or_else(|| os::util::file_stem(id))
+    }
+    /// The groups on the desktop, with what is there now.
+    pub fn groups(&self) -> Vec<Group> {
+        if self.cfg.look.desk_groups {
+            smooth_core::groups::shown(&self.cfg.look.groups, &self.desktop)
+        } else {
+            vec![]
+        }
+    }
+    pub fn group(&self, id: u32) -> Option<Group> {
+        self.groups().into_iter().find(|g| g.id == id)
+    }
+    pub fn group_name<'a>(&self, g: &'a Group) -> &'a str {
+        if g.id == smooth_core::groups::REST {
+            smooth_core::i18n::tr("Desktop")
+        } else if g.name.is_empty() {
+            smooth_core::i18n::tr("Group")
+        } else {
+            &g.name
+        }
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)

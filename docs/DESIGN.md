@@ -66,6 +66,11 @@ The tiles are a second window of the same kind. Their glass is kept while only t
 whether the clock, lie under a window (`desk::seen`), and the bar and the pill of that screen leave out what can be seen. The day and the time only go
 while the calendar tile is there too, because they are the way to the calendar.
 
+Groups of apps and files are a third such window, where Explorer has its icons. The list view with those icons is only hidden
+(`desk::icons`): no file and no setting changes, `taskbar::restore` brings it back together with the taskbar, and a new Explorer shows it by itself.
+The groups are in the settings, the rest comes from the two desktop folders, which are watched (`core::groups::shown`). Whatever is in no group goes
+into a last tile, so nothing that lands on the desktop can go unnoticed.
+
 ## Movement
 
 `motion` describes springs by angular frequency and damping, and keeps an exact model of each one that runs. When a movement is
@@ -301,7 +306,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Trying things
 
 - `smooth --try` starts beside the taskbar and takes no keys.
-- `smooth --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `bar-notch`, `home`,
+- `smooth --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `bar-notch`, `bar-desk-island`, `desk`, `group`, `home`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.

@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-2">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<p align="center"><a href="https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-3">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
 > **This is a fork.** It is [Smooth](https://github.com/fursonek/smooth) 0.6.0 by fursonek, changed in December 2026:
 > - the pill can stand on its own at the top of the screen while the bar stays at the bottom. This is the work of
@@ -17,7 +17,7 @@
 > - the month can be pulled up and down or turned with the wheel, and the battery is green at the charger;
 > - looking for new versions is off from the start, because updates come from the original and would replace this one.
 >
-> [Download this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-2), or build it with `cargo build --release`. The original is
+> [Download this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-3), or build it with `cargo build --release`. The original is
 > [over there](https://github.com/fursonek/smooth/releases/latest). To get the pill at the top, choose *Settings → Bar → Pill →
 > Alone at the top*.
 
@@ -82,7 +82,7 @@ mode, colour picker, night light, and the icons other programs keep in the notif
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
-Colours follow the wallpaper. *Liquid* glass (*Settings → Appearance*, off by default) bends the wallpaper along its rim. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,
+Colours follow the wallpaper. *Liquid* glass (*Settings → Appearance*, off by default) bends the wallpaper along its rim. *Clock on the desktop*, also there and off by default, puts the day and the time on the wallpaper in glass letters. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,
 and no movement when Windows is told to show no animations.
 
 **Languages:** English, Čeština, Deutsch, Español, Français, Italiano, Magyar, Polski, Português, Tiếng Việt, Türkçe, Русский, 日本語,
@@ -130,7 +130,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [release of this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-2). It is one file:
+Download `smooth.exe` from the [release of this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-3). It is one file:
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken

@@ -41,6 +41,24 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        if name == "desk" {
+            // The clock on the wallpaper, on a whole screen.
+            let (w, h) = ((1536.0 * scale) as u32, (960.0 * scale) as u32);
+            let f = crate::desk::face(&gfx, &st, (0, 0, w as i32, h as i32), scale)?;
+            let wall = val("wall").map_or(os::wallpaper::Picture::Colour(0, 0, 0), |p| os::wallpaper::Picture::File(p.into()));
+            let mut all = os::wallpaper::pixels(&wall, w, h);
+            let glass = os::desk::draw(&f, &os::desk::behind(&f, &wall));
+            for y in 0..glass.h as usize {
+                for x in 0..glass.w as usize {
+                    let (i, o) = ((y * glass.w as usize + x) * 4, ((y + f.at.1 as usize) * w as usize + x + f.at.0 as usize) * 4);
+                    let rest = 255 - glass.bgra[i + 3] as u32;
+                    for c in 0..3 {
+                        all.bgra[o + c] = (glass.bgra[i + c] as u32 + all.bgra[o + c] as u32 * rest / 255).min(255) as u8;
+                    }
+                }
+            }
+            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &all);
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();

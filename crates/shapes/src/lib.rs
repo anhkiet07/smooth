@@ -2,5 +2,6 @@
 pub mod bend;
 pub mod color;
 pub mod geom;
+pub mod lens;
 
 pub use geom::{rect, Rect};

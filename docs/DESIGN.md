@@ -57,6 +57,11 @@ smoothed edges would show as lines. Glass that is nearly opaque does without.
 The live backdrop shows what is behind the *window*, never the glass below in the same window. So a menu, which opens over panels, has a second
 blur between backdrop and tint that takes care of those (`Glass::over`).
 
+The clock on the wallpaper (`shapes::lens`, `platform::desk`) changes once a minute, so it is worked out on the processor, where every pixel can be
+bent for itself: distance to the edge, from that a slope, from that the point of the wallpaper that is seen. It is a layered window owned by Explorer's
+desktop, so "show desktop" keeps it. That ties input queues together, hence a thread of its own. Because "show desktop" lifts it above programs and
+leaves it there, it goes back to the bottom when a program comes to the front.
+
 ## Movement
 
 `motion` describes springs by angular frequency and damping, and keeps an exact model of each one that runs. When a movement is

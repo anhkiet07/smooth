@@ -181,6 +181,8 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Vec<Rc<Bitmap>>>,
+    /// The clock on the wallpaper, while it is wanted.
+    desk: Option<os::desk::Desk>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -318,6 +320,7 @@ impl App {
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
+            desk: None,
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
@@ -591,6 +594,7 @@ impl App {
             Tick::Minute => {
                 self.st.now = util::local_now();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
+                self.desk(false);
                 self.power();
                 self.screen_time();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
@@ -856,6 +860,7 @@ impl App {
                     s.forget_strip();
                 }
                 self.reserve();
+                self.desk(false);
                 self.after(Tick::Cover, 1500);
             }
             Ev::Strip => {
@@ -1225,6 +1230,7 @@ impl App {
                     self.restyle();
                 }
                 self.dirty |= topic::WALL;
+                self.desk(true);
             }
             Msg::Wallpapers(v) => {
                 st.wallpapers = v;
@@ -1282,6 +1288,20 @@ impl App {
             let _ = s.restyle(&self.st, self.motion, solid, wall);
         }
         self.dirty = topic::ALL;
+    }
+    /// Bring the clock on the wallpaper up to date. `fresh`: what is behind it may have changed.
+    fn desk(&mut self, fresh: bool) {
+        let Some(s) = self.screens.first().filter(|_| self.st.cfg.look.desk_clock) else {
+            self.desk = None;
+            return;
+        };
+        let Ok(face) = crate::desk::face(&self.gfx, &self.st, (s.m.x, s.m.y, s.m.w, s.m.h), s.scale) else { return };
+        if self.desk.is_none() {
+            self.desk = os::desk::Desk::start();
+        }
+        if let Some(d) = &self.desk {
+            d.show(face, fresh);
+        }
     }
     pub fn wallpaper(&self) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
@@ -2277,6 +2297,9 @@ impl App {
             self.st.caps = keys::caps();
             self.take_keys();
         }
+        if (was.look.desk_clock, &was.look.font, was.general.clock, &was.general.language) != (now.look.desk_clock, &now.look.font, now.general.clock, &now.general.language) {
+            self.desk(false);
+        }
         self.watch_devices();
         if was.feeds.lyrics != now.feeds.lyrics {
             self.st.lyrics = None;
@@ -2363,6 +2386,7 @@ impl App {
         keys::stop();
         tray::stop();
         self.screens.clear();
+        self.desk = None;
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
         }

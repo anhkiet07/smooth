@@ -89,8 +89,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     Some(vec![match name {
         "bar" => return Some(vec![]),
         "home" => What::Home,
-        "home-apart" | "calendar" => {
-            (st.cfg.bar.pill, st.month) = (PillAt::Top, name == "calendar");
+        "home-apart" | "calendar" | "calendar-pulled" => {
+            (st.cfg.bar.pill, st.month) = (PillAt::Top, name != "home-apart");
+            st.pull = if name == "calendar-pulled" { -2.4 } else { 0.0 };
             if st.month {
                 What::Calendar
             } else {

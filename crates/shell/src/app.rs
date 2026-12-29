@@ -42,6 +42,8 @@ pub enum Tick {
     Song,
     /// The next line of the lyrics.
     Line,
+    /// The month glides to its place.
+    Glide,
     /// Another song has been playing for a moment: look for its words.
     Lyrics,
     Stats,
@@ -601,6 +603,7 @@ impl App {
             }
             Tick::Song | Tick::Line => self.dirty |= topic::MEDIA,
             Tick::Lyrics => self.lyrics(),
+            Tick::Glide => self.glide(),
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(i)) => Some(*i),
@@ -1585,14 +1588,17 @@ impl App {
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
             // A screenshot preview can float above the pill while the other islands stay hidden.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
+            // Nor does what opens from a pill that stays need them.
+            let stays = self.st.cfg.bar.stays();
+            let own = shot || stays && panel.is_some() && self.panel().and_then(|w| crate::overlay::grows_from(&self.st, w)) == Some(Island::Pill);
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
             let side = Side::of(Scene {
                 away,
                 revealed: self.revealed == Some(id),
-                used: panel == Some(false) && !shot || panel.is_none() && menu,
+                used: panel == Some(false) && !own || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || self.news(full),
+                news: pointed || own || stays && !full || self.news(full),
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
@@ -1627,7 +1633,7 @@ impl App {
     /// How far the pointer is from the nearest edge with something of the bar, if it is on that screen.
     pub fn depth(&self, s: &Overlay) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then(|| self.st.cfg.bar.edges().map(|e| if e == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y }).min()).flatten()
+        (util::monitor_at(x, y) == s.m.id).then(|| self.st.cfg.bar.calls().map(|e| if e == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y }).min()).flatten()
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
@@ -1825,7 +1831,7 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
-            What::Calendar => (self.st.day, self.st.month) = (self.st.today(), true),
+            What::Calendar => (self.st.day, self.st.month, self.st.pull, self.st.glide) = (self.st.today(), true, 0.0, None),
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
@@ -2259,6 +2265,12 @@ impl App {
         };
         if g(&was) != g(&now) {
             self.take_over();
+            self.look_around();
+        }
+        if now.bar.folded() && !was.bar.folded() && self.panel() == Some(&What::Home) {
+            self.close(false);
+        }
+        if was.bar.stays() != now.bar.stays() {
             self.look_around();
         }
         if was.alerts.caps != now.alerts.caps {

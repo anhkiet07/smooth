@@ -242,8 +242,7 @@ impl App {
             }
 
             Act::Day(d) => {
-                self.st.day = d;
-                self.dirty |= topic::VIEW;
+                self.turn_to(d);
             }
             Act::Month => {
                 self.st.month ^= true;

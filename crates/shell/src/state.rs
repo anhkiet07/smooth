@@ -448,6 +448,9 @@ pub struct State {
     pub tab: Tab,
     pub day: Date,
     pub month: bool,
+    /// How many weeks the month hangs below its place, and since when it glides back from where.
+    pub pull: f32,
+    pub glide: Option<(f32, Instant)>,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
@@ -535,6 +538,8 @@ impl State {
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
+            pull: 0.0,
+            glide: None,
             drafts: Default::default(),
             field: None,
             results: vec![],

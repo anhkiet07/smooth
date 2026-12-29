@@ -329,7 +329,7 @@ impl Overlay {
             Edge::Bottom => (m.x, m.y + m.h - h, m.x + m.w, m.y + m.h),
             Edge::Top => (m.x, m.y, m.x + m.w, m.y + h),
         };
-        let pill = self.island(Island::Pill).filter(|_| st.cfg.bar.pill_apart()).map(|r| px(r, self.scale));
+        let pill = self.island(Island::Pill).filter(|_| st.cfg.bar.pill_apart() && !st.cfg.bar.stays()).map(|r| px(r, self.scale));
         [bar].into_iter().chain(pill.map(|r| (m.x + r.x as i32, m.y, m.x + r.right() as i32, m.y + h))).collect()
     }
     pub fn forget_strip(&mut self) {
@@ -630,7 +630,7 @@ impl Overlay {
         if self.side != Side::Here && !self.kept_off {
             // A thread at the edge brings the bar back.
             let strip = (2.0 * k).round().max(2.0) as i32;
-            for e in st.cfg.bar.edges().filter(|e| *e == st.cfg.bar.edge || !st.cfg.bar.lets_through()) {
+            for e in st.cfg.bar.calls().filter(|e| *e == st.cfg.bar.edge || !st.cfg.bar.lets_through()) {
                 let y = if e == Edge::Bottom { self.m.h - strip } else { 0 };
                 v.push((0, y, self.m.w, y + strip, 0));
             }

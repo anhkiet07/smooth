@@ -6,12 +6,15 @@ use crate::state::*;
 use crate::surface::{Place, Poke};
 use crate::ui::Role;
 use crate::uia::Ask;
+use crate::views::home::WEEK;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
 use smooth_core::config::{Bar, Island, PillOpens, PillZone};
+use smooth_core::date::Date;
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
+use smooth_core::month;
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -36,6 +39,8 @@ pub enum Grab {
     /// The slider and its box, and whether it is one of the thick ones.
     Slide(Slide, Rect, bool),
     Text(Field, Slot),
+    /// The weeks of a month, and where the pointer would be if they were in their place.
+    Month(f32),
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
@@ -47,6 +52,9 @@ pub enum Grab {
 const APP_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
 const TAKE_DRAG: f32 = 6.0;
+const MONTH_DRAG: f32 = 5.0;
+/// How long a month takes to its place.
+const GLIDE: f32 = 0.26;
 /// A click on a preview may be a hurried one.
 const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
@@ -130,6 +138,11 @@ impl App {
                 if *button != Button::Left {
                     return;
                 }
+                let (at, held, from) = (*slot, *place, *py);
+                if (y - from).abs() > MONTH_DRAG && self.on_month(n, at, *px, from) {
+                    self.feel(n, at, held, None);
+                    return self.pull(from - self.st.pull * WEEK, y);
+                }
                 match (slot, drag.clone()) {
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
                         let place = *place;
@@ -176,6 +189,7 @@ impl App {
                 let i = *i;
                 self.drag_island(n, i, x);
             }
+            Grab::Month(from) => self.pull(*from, y),
             Grab::Window => {}
         }
     }
@@ -422,6 +436,10 @@ impl App {
         }
         let Some((slot, place)) = hit else { return };
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
+            if button == Button::Left && self.on_month(n, slot, x, y) {
+                win::capture(Some(h));
+                return self.pull(y - self.st.pull * WEEK, y);
+            }
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
                 self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
@@ -547,6 +565,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => self.drop_window(),
+            Grab::Month(_) => self.settle_month(),
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
@@ -578,8 +597,55 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Month(_) => self.settle_month(),
             Grab::Text(..) => {}
         }
+    }
+
+    // The month.
+
+    fn on_month(&self, n: usize, slot: Slot, x: f32, y: f32) -> bool {
+        self.screens[n].surface(slot).is_some_and(|s| s.page.out.month.is_some_and(|r| r.contains(x - s.rect.x, y - s.rect.y)))
+    }
+    /// The weeks go with the pointer.
+    fn pull(&mut self, from: f32, y: f32) {
+        self.grab = Grab::Month(from);
+        (self.st.pull, self.st.glide) = ((y - from) / WEEK, None);
+        self.dirty |= topic::VIEW;
+    }
+    /// They have been let go of: the month that is seen most takes its place.
+    fn settle_month(&mut self) {
+        let (day, left) = month::land(self.st.day, self.st.cfg.general.week_starts_monday, self.st.pull);
+        self.st.day = day;
+        self.glide_from(left);
+    }
+    /// Another day; if it is in another month, the weeks move there.
+    pub fn turn_to(&mut self, day: Date) {
+        let st = &self.st;
+        let other = st.month && (day.y, day.m) != (st.day.y, st.day.m);
+        // From far away the last weeks of the journey are enough.
+        let left = if other { month::turn(st.day, day, st.cfg.general.week_starts_monday, st.pull).clamp(-8.0, 8.0) } else { st.pull };
+        self.st.day = day;
+        self.glide_from(left);
+    }
+    fn glide_from(&mut self, left: f32) {
+        let moves = left.abs() > 0.01 && !self.motion.reduced;
+        (self.st.pull, self.st.glide) = if moves { (left, Some((left, Instant::now()))) } else { (0.0, None) };
+        if moves {
+            self.after(Tick::Glide, 8);
+        }
+        self.dirty |= topic::VIEW;
+    }
+    pub fn glide(&mut self) {
+        let Some((from, since)) = self.st.glide else { return };
+        let rest = (1.0 - since.elapsed().as_secs_f32() / GLIDE).max(0.0);
+        self.st.pull = from * rest.powi(3);
+        if rest > 0.0 {
+            self.after(Tick::Glide, 8);
+        } else {
+            self.st.glide = None;
+        }
+        self.dirty |= topic::VIEW;
     }
 
     fn slide(&mut self, s: &Slide, r: Rect, thick: bool, x: f32) {
@@ -686,6 +752,15 @@ impl App {
             if steps != 0 {
                 self.turned -= steps * 60;
                 self.volume(steps);
+            }
+            return;
+        }
+        if self.on_month(n, slot, x, y) {
+            self.turned += delta;
+            let steps = self.turned / 120;
+            if steps != 0 {
+                self.turned -= steps * 120;
+                self.turn_to(self.st.day.add_months(-steps));
             }
             return;
         }

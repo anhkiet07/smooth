@@ -251,6 +251,11 @@ pub struct Bar {
     pub pill_glow: bool,
     /// Light glides over it when it has something new to show.
     pub pill_sheen: bool,
+    /// At the top it stays when the bar hides.
+    pub pill_stays: bool,
+    /// Put away for now, down to a thin line. Not for longer than the program runs.
+    #[serde(skip)]
+    pub pill_folded: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
@@ -293,9 +298,27 @@ impl Bar {
     pub fn ink(&self) -> bool {
         self.pill_apart() && self.pill_black
     }
+    /// It is there whatever the bar does.
+    pub fn stays(&self) -> bool {
+        self.pill_apart() && self.pill_stays
+    }
+    pub fn folded(&self) -> bool {
+        self.pill_apart() && self.pill_folded
+    }
+    /// Whether putting it away would make a difference.
+    pub fn folds(&self) -> bool {
+        self.pill_apart() && matches!(self.pill_shape, PillShape::Island | PillShape::Notch)
+    }
+    /// The edges that bring the bar back when touched. A pill that stays has nothing to bring.
+    pub fn calls(&self) -> impl Iterator<Item = Edge> {
+        let top = self.pill_apart() && !self.pill_stays;
+        [Some(self.edge), top.then_some(Edge::Top)].into_iter().flatten()
+    }
     /// The shape it has where it is now.
     pub fn shape(&self) -> PillShape {
-        if self.pill_apart() {
+        if self.folded() {
+            PillShape::Line
+        } else if self.pill_apart() {
             self.pill_shape
         } else {
             PillShape::Island
@@ -303,11 +326,14 @@ impl Bar {
     }
     /// The pill touches the edge, so its upper corners are square.
     pub fn joined(&self) -> bool {
-        self.pill_apart() && (self.pill_join || self.pill_shape == PillShape::Hidden)
+        self.pill_apart() && (self.pill_join || self.shape() == PillShape::Hidden)
     }
     /// What opens it where it is now: nobody can click on what is not there.
     pub fn opens(&self) -> PillOpens {
-        if self.shape() == PillShape::Hidden {
+        if self.folded() {
+            // The line is a button.
+            PillOpens::Click
+        } else if self.shape() == PillShape::Hidden {
             PillOpens::Hover
         } else {
             self.pill_opens
@@ -489,6 +515,8 @@ impl Default for Bar {
             pill_black: true,
             pill_glow: true,
             pill_sheen: true,
+            pill_stays: true,
+            pill_folded: false,
             icon_size: 26.0,
             magnify: true,
             middle_click_closes: false,
@@ -661,6 +689,16 @@ mod tests {
         assert!(!b.lets_through() && b.tells());
         b.pill_words = false;
         assert!(!b.tells());
+        // Put away it is a line to click on, whatever it was before, and news still come out.
+        (b.pill_shape, b.pill_opens, b.pill_folded, b.pill_news) = (PillShape::Island, PillOpens::Hover, true, true);
+        assert_eq!((b.shape(), b.opens()), (PillShape::Line, PillOpens::Click));
+        assert!(b.folds() && b.tells() && !b.lets_through());
+        assert!(!toml::to_string(&b).unwrap().contains("folded"));
+        // While it stays, only the edge of the bar calls the bar.
+        assert!(b.stays() && b.calls().eq([Edge::Bottom]));
+        b.pill_stays = false;
+        assert!(!b.stays() && b.calls().eq([Edge::Bottom, Edge::Top]));
+        (b.pill_folded, b.pill_words) = (false, false);
         // In the bar it is what it always was.
         (b.pill_shape, b.pill, b.pill_opens) = (PillShape::Hidden, PillAt::Bar, PillOpens::Click);
         assert!(!b.joined() && !b.lets_through() && b.tells());

@@ -10,6 +10,7 @@ use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
+use std::rc::Rc;
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
@@ -175,6 +176,7 @@ fn detail(st: &State, i: Island) -> String {
 fn whole(st: &State, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
     match i {
+        Island::Pill if st.cfg.bar.folded() && bare(st) => Some((tr("Show the pill").into(), Act::Set(Rc::new(|c| c.bar.pill_folded = false)))),
         Island::Pill => Some(match st.pill() {
             Pill::Toast => {
                 let t = st.toast.as_ref()?;
@@ -300,6 +302,16 @@ pub fn volume_glyph(st: &State) -> char {
         _ => g::VOLUME[3],
     }
 }
+/// The battery and its number: green at the charger, red when nearly empty.
+pub fn battery_colors(c: &Palette, b: &smooth_platform::power::Battery) -> (Color, Color) {
+    if b.plugged {
+        (c.good, c.good)
+    } else if b.percent <= 10 {
+        (c.bad, c.bad)
+    } else {
+        (c.text, c.dim)
+    }
+}
 pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
     let i = (b.percent as usize + 5) / 10;
     if b.plugged {
@@ -379,9 +391,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
                 if let Some(b) = &st.battery {
                     f.gap(8.0);
-                    f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
+                    let (glyph, number) = battery_colors(&c, b);
+                    f.icon(battery_glyph(b), 17.0, glyph);
                     f.gap(3.0);
-                    f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
+                    f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, number);
                 }
             });
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));

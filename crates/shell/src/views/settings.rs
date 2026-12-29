@@ -298,7 +298,11 @@ fn rows(l: &mut List, p: Page) {
                 tr("Touch the screen edge to bring it back"),
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
+            if cfg.bar.hide != Hide::Never && cfg.bar.pill_apart() {
+                l.toggle(tr("Always show the pill"), tr("Except over something full screen"), cfg.bar.pill_stays, |c| c.bar.pill_stays ^= true);
+            }
             match cfg.bar.hide {
+                _ if cfg.bar.stays() && cfg.bar.hide != Hide::Never => {}
                 Hide::Never => {
                     l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true);
                     if cfg.bar.reserve_space && cfg.bar.pill_apart() {

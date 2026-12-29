@@ -5,13 +5,17 @@ use crate::ui::*;
 use smooth_compose::Align;
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, tr, weekday_short};
+use smooth_core::month;
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
+use std::rc::Rc;
 
 const W: f32 = 456.0;
 const CALENDAR_W: f32 = 396.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+/// The height of a week.
+pub const WEEK: f32 = 40.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -23,12 +27,11 @@ fn tab(st: &State) -> Option<Tab> {
     t.iter().copied().find(|x| *x == st.tab).or(t.first().copied())
 }
 fn weeks(st: &State) -> usize {
-    if !st.month {
-        return 1;
+    if st.month {
+        month::WEEKS
+    } else {
+        1
     }
-    let first = smooth_core::date::Date::new(st.day.y, st.day.m, 1);
-    let start = first.week_start(st.cfg.general.week_starts_monday);
-    ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
 }
 fn agenda_height(st: &State) -> f32 {
     let n = st.agenda(st.day).len();
@@ -40,7 +43,7 @@ fn agenda_height(st: &State) -> f32 {
 }
 
 fn calendar_height(st: &State) -> f32 {
-    34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0
+    34.0 + 22.0 + weeks(st) as f32 * WEEK + 8.0 + agenda_height(st) + 8.0 + 40.0
 }
 /// Whether the calendar is part of this panel.
 fn has_calendar(st: &State) -> bool {
@@ -80,6 +83,10 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    if st.cfg.bar.folds() {
+        let (glyph, name) = if st.cfg.bar.folded() { (g::DOWN, tr("Show the pill")) } else { (g::UP, tr("Hide the pill for now")) };
+        ui.icon_button(head.cut_right(34.0).center(34.0, 34.0), glyph, name, Act::Set(Rc::new(|c| c.bar.pill_folded ^= true)));
+    }
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.p.fill(b, 15.0, c.accent.alpha(0.18));
@@ -378,21 +385,35 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     if st.day != today {
         ui.button(head.cut_right(68.0).inset(2.0, 3.0), None, tr("Today"), Kind::Normal, Act::Day(today));
     }
-    let title = smooth_core::i18n::month_year(st.day);
+    // While it is being pulled, the month under the pointer; on its way, the one it goes to.
+    let pull = if st.month { st.pull } else { 0.0 };
+    let shown = if st.month && st.glide.is_none() { month::seen(st.day, monday, pull) } else { st.day };
+    let title = smooth_core::i18n::month_year(shown);
     let w = ui.p.measure(&title, 14.0, 600) + 34.0;
     let mut t = head.cut_left(w);
     ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
     ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
     ui.text(&title, t, 14.0, 600, c.text);
 
-    let first = if st.month { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
+    let first = if st.month { month::first(st.day, monday) } else { st.day.week_start(monday) };
     let names = a.cut_top(22.0).columns(7, 4.0);
     for (i, r) in names.into_iter().enumerate() {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
     }
-    for week in 0..weeks(st) {
-        for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
-            let d = first.add((week * 7 + i) as i64);
+    let n = weeks(st);
+    let grid = a.cut_top(n as f32 * WEEK);
+    if st.month {
+        ui.out.month = Some(grid);
+    }
+    let moving = pull != 0.0;
+    if moving {
+        ui.p.clip(grid);
+    }
+    // One more while two of them are cut off.
+    let top = (-pull).floor() as i64;
+    for week in top..top + n as i64 + moving as i64 {
+        for (i, r) in rect(grid.x, grid.y + (week as f32 + pull) * WEEK, grid.w, WEEK).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
+            let d = first.add(week * 7 + i as i64);
             let on = d == st.day;
             let q = r.center(36.0, 36.0);
             if on {
@@ -402,7 +423,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
             }
             let col = if on {
                 c.on_accent
-            } else if st.month && d.m != st.day.m {
+            } else if st.month && d.m != shown.m {
                 c.faint
             } else {
                 c.text
@@ -412,8 +433,13 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
                 let n = st.agenda(d).len().min(3) as f32;
                 ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
             }
-            ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
+            if !moving {
+                ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
+            }
         }
+    }
+    if moving {
+        ui.p.unclip();
     }
     a.cut_top(8.0);
     let list = st.agenda(st.day);

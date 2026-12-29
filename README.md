@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<p align="center"><a href="https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-2">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
 > **This is a fork.** It is [Smooth](https://github.com/fursonek/smooth) 0.6.0 by fursonek, changed in December 2026:
 > - the pill can stand on its own at the top of the screen while the bar stays at the bottom. This is the work of
@@ -10,10 +10,16 @@
 > - that pill is black with every theme, glows in the colours of the album cover while music plays, shows how far the song is
 >   around the cover, and light glides over it when it has something new. *Settings → Bar* has a switch for the black, the glow and the light;
 > - with the pill at the top, a click on the clock opens the calendar right above it instead of the pill far away;
+> - that pill stays while the bar hides, except over something full screen. The arrow in the home panel puts it away for now, down
+>   to a thin line that brings it back;
+> - it tells for a moment when the charger, a Bluetooth device or Caps Lock changes, and can show the lyrics of the song. Lyrics are
+>   off until you switch them on, see [Privacy](#privacy);
+> - the month can be pulled up and down or turned with the wheel, and the battery is green at the charger;
 > - looking for new versions is off from the start, because updates come from the original and would replace this one.
 >
-> There is no ready-made download here: build it with `cargo build --release`. The download links below lead to the original.
-> To get the pill at the top, set `pill = "top"` and `pill_shape = "island"` under `[bar]` in `config.toml`.
+> [Download this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-2), or build it with `cargo build --release`. The original is
+> [over there](https://github.com/fursonek/smooth/releases/latest). To get the pill at the top, choose *Settings → Bar → Pill →
+> Alone at the top*.
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
@@ -124,7 +130,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+Download `smooth.exe` from the [release of this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-2). It is one file:
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -132,7 +138,8 @@ smooth.exe              the real thing
 smooth.exe --install    copies it to your programs, with a shortcut
 ```
 
-The file is not signed, so Windows may warn about it the first time. To build it yourself, get [Rust](https://rustup.rs) and the
+The file is not signed, so Windows or an antivirus program may warn about it or block it. On a computer that somebody else looks
+after, ask them first. `SHA256SUMS.txt` beside it tells whether the download is whole. To build it yourself, get [Rust](https://rustup.rs) and the
 Visual Studio C++ build tools, and run `cargo build --release`; the program is then in `target\release`.
 
 `--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it, with everything it added elsewhere. Settings, to-dos and the rest live in

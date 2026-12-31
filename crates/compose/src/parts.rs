@@ -2,7 +2,7 @@
 //! started they cost the program nothing. Sizes are physical pixels.
 use crate::gfx::{Gfx, Layer};
 use crate::glass::{fade, go, put, span, ui_color};
-use crate::painter::TextStyle;
+use crate::painter::{Painter, TextStyle};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
@@ -172,6 +172,46 @@ impl Wave {
     }
 }
 
+/// Something round that turns like a record.
+pub struct Disc {
+    layer: Layer,
+    turns: bool,
+}
+impl Disc {
+    /// One turn takes as long as that of a long-playing record would, four times over.
+    const TURN: Duration = Duration::from_millis(7200);
+    pub fn new(gfx: &Rc<Gfx>, r: Rect, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<Disc> {
+        let layer = gfx.layer()?;
+        layer.paint(r.w / scale, r.h / scale, scale, draw)?;
+        layer.visual.SetOffset(v3(r.x, r.y))?;
+        layer.visual.SetCenterPoint(v3(r.w / 2.0, r.h / 2.0))?;
+        Ok(Disc { layer, turns: false })
+    }
+    pub fn visual(&self) -> &SpriteVisual {
+        &self.layer.visual
+    }
+    pub fn stale(&self) -> bool {
+        self.layer.stale()
+    }
+    /// Set it going, or let it stand as it is.
+    pub fn turn(&mut self, on: bool) -> Result<()> {
+        if std::mem::replace(&mut self.turns, on) == on {
+            return Ok(());
+        }
+        let (v, name) = (&self.layer.visual, h!("RotationAngleInDegrees"));
+        if !on {
+            return v.StopAnimation(name);
+        }
+        let c = v.Compositor()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
+        a.InsertExpressionKeyFrameWithEasingFunction(1.0, h!("this.StartingValue + 360"), &c.CreateLinearEasingFunction()?)?;
+        a.SetDuration(span(Self::TURN))?;
+        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        v.StartAnimation(name, &a)
+    }
+}
+
 /// A line of text too long for its place, passing by with soft edges.
 pub struct Marquee {
     pub visual: SpriteVisual,
@@ -274,6 +314,13 @@ impl Caret {
     }
 }
 
+/// What makes room next to a growing icon.
+pub enum Beside<'a> {
+    /// A picture in this holder, which grows itself.
+    Holder(&'a Visual),
+    /// Something in its place, with its middle here.
+    At(f32),
+}
 /// How far the pointer reaches: icons near it grow. One per bar.
 pub struct Lens {
     pub props: CompositionPropertySet,
@@ -295,6 +342,25 @@ impl Lens {
         e.SetScalarParameter(h!("m"), max - 1.0)?;
         v.StartAnimation(h!("Scale"), &e)
     }
+    /// Let something move aside as far as everything between it and the pointer has grown.
+    pub fn part(&self, v: &Visual, by: Beside, reach: f32, max: f32) -> Result<()> {
+        let c = v.Compositor()?;
+        let (middle, grown) = match by {
+            Beside::Holder(_) => ("(h.Offset.X + h.Size.X / 2 - l.x)", "h.Scale.X"),
+            Beside::At(_) => ("(c - l.x)", "1"),
+        };
+        // The growth added up from the pointer to here.
+        let u = format!("Min(1, Abs({middle}) / r)");
+        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("l.k * m * r * ({middle} < 0 ? -1 : 1) * ({u} - {u} * {u} * {u} + {u} * {u} * {u} * {u} / 2) / {grown}")))?;
+        e.SetReferenceParameter(h!("l"), &self.props)?;
+        e.SetScalarParameter(h!("r"), reach)?;
+        e.SetScalarParameter(h!("m"), max - 1.0)?;
+        match by {
+            Beside::Holder(h) => e.SetReferenceParameter(h!("h"), h)?,
+            Beside::At(x) => e.SetScalarParameter(h!("c"), x)?,
+        }
+        v.StartAnimation(h!("Offset.X"), &e)
+    }
     pub fn follow(&self, x: f32) -> Result<()> {
         self.props.InsertScalar(h!("x"), x)
     }
@@ -306,4 +372,78 @@ impl Lens {
         a.SetDuration(span(time.max(Duration::from_millis(1))))?;
         self.props.StartAnimation(h!("k"), &a)
     }
+}
+
+/// Moments in seconds and what is reached at each. Nothing in it: nothing moves.
+pub type Track = Vec<(f32, f32)>;
+/// What a figure does, once or over and over.
+#[derive(Clone, Default, Debug)]
+pub struct Moves {
+    pub secs: f32,
+    /// How far each eye is open.
+    pub lids: [Track; 2],
+    pub look: Track,
+    pub hop: Track,
+    pub tilt: Track,
+    /// The height of what rises from it, and how much is seen of that.
+    pub rise: Track,
+    pub shine: Track,
+    pub again: bool,
+}
+
+/// A small figure: a body, two eyes and something that rises from its head, each painted on its own.
+pub struct Puppet {
+    pub visual: ContainerVisual,
+    layers: [Layer; 4],
+}
+impl Puppet {
+    /// `draw` paints the body, the left eye, the right eye and the rest, in this order. `eyes`: their middles, like
+    /// everything it draws in a space `size` large.
+    pub fn new(gfx: &Rc<Gfx>, r: Rect, size: (f32, f32), eyes: [(f32, f32); 2], m: &Moves, mut draw: impl FnMut(&mut Painter, usize)) -> Result<Puppet> {
+        let c = &gfx.compositor;
+        let k = r.h / size.1;
+        let (visual, face) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        visual.SetSize(v2(r.w, r.h))?;
+        visual.SetOffset(v3(r.x, r.y))?;
+        visual.SetCenterPoint(v3(r.w / 2.0, r.h))?;
+        let layers = [gfx.layer()?, gfx.layer()?, gfx.layer()?, gfx.layer()?];
+        for (i, l) in layers.iter().enumerate() {
+            l.paint(size.0, size.1, k, |p| draw(p, i))?;
+        }
+        let [body, left, right, rest] = &layers;
+        visual.Children()?.InsertAtTop(&body.visual)?;
+        visual.Children()?.InsertAtTop(&face)?;
+        visual.Children()?.InsertAtTop(&rest.visual)?;
+        for ((l, at), lid) in [left, right].into_iter().zip(eyes).zip(&m.lids) {
+            face.Children()?.InsertAtTop(&l.visual)?;
+            l.visual.SetCenterPoint(v3(at.0 * k, at.1 * k))?;
+            play(&l.visual, h!("Scale.Y"), lid, m, |v| v)?;
+        }
+        rest.visual.SetOpacity(if m.shine.is_empty() { 1.0 } else { 0.0 })?;
+        play(&face, h!("Offset.X"), &m.look, m, |v| v * k)?;
+        play(&visual, h!("Offset.Y"), &m.hop, m, |v| r.y + v * k)?;
+        play(&visual, h!("RotationAngleInDegrees"), &m.tilt, m, |v| v)?;
+        play(&rest.visual, h!("Offset.Y"), &m.rise, m, |v| v * k)?;
+        play(&rest.visual, h!("Opacity"), &m.shine, m, |v| v)?;
+        Ok(Puppet { visual, layers })
+    }
+    pub fn stale(&self) -> bool {
+        self.layers.iter().any(|l| l.stale())
+    }
+}
+/// Go through a track of these moves.
+fn play(v: &impl Interface, name: &HSTRING, track: &Track, m: &Moves, unit: impl Fn(f32) -> f32) -> Result<()> {
+    let (Some(first), Some(last)) = (track.first(), track.last()) else { return Ok(()) };
+    let v: CompositionObject = v.cast()?;
+    let a = v.Compositor()?.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(0.0, unit(first.1))?;
+    for (t, to) in track {
+        a.InsertKeyFrame(t / m.secs, unit(*to))?;
+    }
+    a.InsertKeyFrame(1.0, unit(last.1))?;
+    a.SetDuration(span(Duration::from_secs_f32(m.secs)))?;
+    if m.again {
+        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+    }
+    v.StartAnimation(name, &a)
 }

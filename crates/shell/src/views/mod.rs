@@ -1,7 +1,10 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
+pub mod bot;
 pub mod clips;
+pub mod drawer;
 pub mod home;
+pub mod island;
 pub mod menu;
 pub mod quick;
 pub mod settings;
@@ -55,7 +58,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
         What::Update => tr("New version").into(),
-        What::Quick(_) => tr("Quick settings").into(),
+        What::Quick(_) | What::Drawer(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
         What::Calendar => tr("Calendar").into(),
         What::Windows(id) => st.app_name(id),
@@ -75,7 +78,7 @@ pub fn topics(w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
-        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
+        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | NET | POWER,
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | TRAY | ICONS,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
@@ -87,7 +90,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
+        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | WEATHER | SOUND | NET | POWER,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
@@ -95,6 +98,7 @@ pub fn topics(w: &What) -> u32 {
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
+        What::Drawer(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | MEDIA,
         What::Weather => WEATHER,
         What::Calendar => AGENDA | CLOCK | LISTS | EDIT | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
@@ -134,10 +138,11 @@ pub fn change(old: &Key, new: &Key) -> Change {
     }
 }
 
-/// The volume and Caps Lock come and go with every press of a key, which is no news.
+/// The volume and Caps Lock come and go with every press of a key, which is no news. Neither is the robot.
 pub fn louder(old: &Key, new: &Key) -> bool {
     let volume = format!("{:?}", Pill::Volume);
-    [old, new].iter().any(|k| k.shell == volume || k.shell.starts_with("Notice(Caps"))
+    let idle = |k: &Key| k.shell.starts_with("Idle");
+    idle(old) && idle(new) || [old, new].iter().any(|k| k.shell == volume || k.shell.starts_with("Notice(Caps"))
 }
 
 pub fn key(st: &State, w: &What) -> Key {
@@ -148,11 +153,13 @@ pub fn key(st: &State, w: &What) -> Key {
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
+                Pill::Idle => format!("Idle{}{:?}", st.greets(), st.bot),
                 p => format!("{p:?}"),
             },
             String::new(),
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
+        What::Home if st.cfg.home.pages => (format!("home{:?}", island::leaf(st)), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
@@ -168,6 +175,7 @@ pub fn key(st: &State, w: &What) -> Key {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
+        What::Home if st.cfg.home.pages => (island::SIZE.0.min(ctx.w - 24.0), island::SIZE.1),
         What::Home => home::size(st, ctx),
         What::Calendar => home::calendar_size(st, ctx),
         What::Start => start::size(st, ctx),
@@ -176,7 +184,11 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Shot => clips::shot_size(st),
         What::Update => update::size(st, sh, ctx),
         What::Switcher => switcher::size(st, ctx),
-        What::Quick(q) => quick::size(st, ctx, *q),
+        What::Drawer(Quick::Main) => {
+            let (w, h) = drawer::size(st);
+            (w, h.min(ctx.h - 24.0))
+        }
+        What::Quick(q) | What::Drawer(q) => quick::size(st, ctx, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Group(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
@@ -236,7 +248,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Island(i) => bar::draw(ui, *i),
         What::Home => {
             bar::mark(ui);
-            home::draw(ui)
+            if ui.st.cfg.home.pages {
+                island::draw(ui)
+            } else {
+                home::draw(ui)
+            }
         }
         What::Calendar => home::calendar_panel(ui),
         What::Start => start::draw(ui),
@@ -245,7 +261,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Shot => clips::shot(ui),
         What::Update => update::draw(ui),
         What::Switcher => switcher::draw(ui),
-        What::Quick(q) => quick::draw(ui, *q),
+        What::Drawer(Quick::Main) => drawer::draw(ui),
+        What::Quick(q) | What::Drawer(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Group(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
         What::Tip(t) => {
@@ -267,7 +284,8 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Home => home::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
-        What::Quick(q) => quick::body(ui, *q),
+        What::Drawer(Quick::Main) => {}
+        What::Quick(q) | What::Drawer(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Group(_) => widgets::body(ui, w),

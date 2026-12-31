@@ -18,6 +18,10 @@
 > - groups of apps and files, in the way of a phone, can take the place of the icons on the desktop. The groups, the tiles and the
 >   clock are off until you switch them on under *Settings → Appearance*;
 > - the month can be pulled up and down or turned with the wheel, and the battery is green at the charger;
+> - newer than the last release, so only in what you build yourself: the panel of the pill can be wide, with pages for music, weather,
+>   the calendar, to-dos and more; the pill shows the battery and Wi-Fi next to the time, and a small robot looks in; quick settings can be
+>   pulled down from the upper right corner; the apps can stand in a dock in the middle; and you can ask Claude in the pill, through
+>   Claude Code. All of it is off until you switch it on under *Settings → Bar*, *Home panel* and *AI limits*;
 > - looking for new versions is off from the start, because updates come from the original and would replace this one.
 >
 > [Download this fork](https://github.com/anhkiet07/smooth/releases/tag/dynamic-island-0.6.0-5), or build it with `cargo build --release`. The original is
@@ -191,6 +195,7 @@ else talks to the network only once you switch it on:
 | Lyrics | the title and artist of whatever plays, videos in a browser too, to [LRCLIB](https://lrclib.net). Off unless you switch it on |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
+| Claude in the pill | what you write there, through the Claude Code on your computer and your account with it, to Anthropic. It gets no tools and sees no files. Off unless you switch it on |
 | AI plan limits | the `https://` addresses you add, if any |
 
 Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you

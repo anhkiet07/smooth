@@ -1,12 +1,14 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::ask::{Said, Step};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::groups::Group;
+use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
 use smooth_core::lyrics::Song;
 use smooth_core::release::{Release, Version};
@@ -37,6 +39,8 @@ pub enum What {
     Update,
     Switcher,
     Quick(Quick),
+    /// The same, pulled out of the upper right corner.
+    Drawer(Quick),
     Widget(Island),
     Weather,
     /// The month and what is planned, above the clock.
@@ -51,6 +55,20 @@ pub enum What {
     Tip(String),
     Settings(Page),
     Welcome(u8),
+}
+
+/// How the robot in the pill feels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mood {
+    Curious,
+    Happy,
+    Wink,
+    Love,
+    Surprised,
+    Sleepy,
+    Hungry,
+    /// Until there is an answer.
+    Thinking,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +125,74 @@ pub enum Tab {
     Notes,
 }
 
+/// The conversation with Claude.
+#[derive(Clone, Debug, Default)]
+pub struct Ask {
+    pub said: Vec<Said>,
+    /// What Claude Code calls it.
+    pub session: Option<String>,
+    /// Which answer is awaited; what still comes of another one is not wanted any more.
+    pub run: u64,
+    pub busy: bool,
+    /// Nobody has seen the last answer yet.
+    pub unread: bool,
+    /// The limits as they were told with an answer.
+    pub plan: Option<Plan>,
+}
+impl Ask {
+    /// How the robot takes it.
+    pub fn mood(&self) -> Mood {
+        match self.said.last() {
+            _ if self.busy => Mood::Thinking,
+            Some(s) if s.failed => Mood::Surprised,
+            Some(_) => Mood::Happy,
+            None => Mood::Curious,
+        }
+    }
+    /// Take what has come. `true` when that was the end of it.
+    pub fn take(&mut self, run: u64, step: Step) -> bool {
+        if !self.busy || run != self.run {
+            return false;
+        }
+        let Some(last) = self.said.last_mut() else { return false };
+        match step {
+            Step::Text(t) => last.answer += &t,
+            Step::Limits(p) => self.plan = Some(p),
+            Step::Done(session) => {
+                (self.session, self.busy) = (Some(session), false);
+                if last.answer.trim().is_empty() {
+                    (last.answer, last.failed) = (tr("Claude gave no answer").into(), true);
+                }
+            }
+            Step::Failed(why) => {
+                self.busy = false;
+                // What was already said stays.
+                if last.answer.trim().is_empty() {
+                    last.answer = if why.trim().is_empty() { tr("Claude gave no answer").into() } else { why };
+                }
+                last.failed = true;
+            }
+        }
+        !self.busy
+    }
+}
+
+/// The pages of the pill's panel when it is wide.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Leaf {
+    #[default]
+    Home,
+    Music,
+    Weather,
+    Calendar,
+    Todo,
+    Focus,
+    Stash,
+    Notes,
+    Claude,
+    Controls,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
@@ -126,6 +212,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// A question to Claude.
+    Ask,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -195,6 +283,15 @@ pub enum Act {
     TimerPause,
     TimerStop,
     Tab(Tab),
+    /// A page of the wide panel.
+    Leaf(Leaf),
+    Ask,
+    AskStop,
+    /// Forget the conversation and begin another.
+    AskNew,
+    AskCopy(usize),
+    /// What the drawer is held by.
+    Grip,
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -297,6 +394,7 @@ pub enum To {
     /// A thread of T3 Code.
     Thread(String),
     Update,
+    Claude,
 }
 
 /// What is known about new versions.
@@ -432,6 +530,11 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    /// Until when it says hello, if that is not all it has to say.
+    pub hello: Option<Instant>,
+    /// The robot that has taken the place of the time, and how often it came.
+    pub bot: Option<Mood>,
+    pub visits: usize,
     pub notice: Option<(Notice, Instant)>,
     /// Caps Lock, when it was last looked at.
     pub caps: bool,
@@ -457,6 +560,8 @@ pub struct State {
 
     // The interface itself.
     pub tab: Tab,
+    pub leaf: Leaf,
+    pub ask: Ask,
     pub day: Date,
     pub month: bool,
     /// How many weeks the month hangs below its place, and since when it glides back from where.
@@ -495,6 +600,13 @@ pub struct Seen {
 }
 
 impl State {
+    /// Where this opens: the quick settings come out of the corner once it can be pulled.
+    pub fn placed(&self, w: What) -> What {
+        match w {
+            What::Quick(q) if self.cfg.bar.drawer() => What::Drawer(q),
+            w => w,
+        }
+    }
     /// What of that is on this screen.
     pub fn seen(&self, monitor: isize) -> Seen {
         if monitor == self.main {
@@ -549,6 +661,9 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            hello: None,
+            bot: None,
+            visits: 0,
             notice: None,
             caps: false,
             lyrics: None,
@@ -569,6 +684,8 @@ impl State {
             recent: vec![],
             timer: None,
             tab: Tab::Stash,
+            leaf: Leaf::Home,
+            ask: Ask::default(),
             day: Date::of(now),
             month: false,
             pull: 0.0,
@@ -716,6 +833,10 @@ impl State {
             Pill::Idle
         }
     }
+    /// Whether there is a greeting: always, or only for the first moments when the pill has better things to show.
+    pub fn greets(&self) -> bool {
+        !self.cfg.bar.pill_tells_status() || self.hello.is_some_and(|t| t > Instant::now())
+    }
     /// The words of the song that plays, if they are wanted and known.
     pub fn words(&self) -> Option<&Song> {
         let t = self.track.as_ref().filter(|_| self.cfg.feeds.lyrics)?;
@@ -768,6 +889,41 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hello_is_said_once_when_there_is_something_better() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        assert!(st.greets(), "as it always was");
+        st.cfg.bar.pill_status = true;
+        assert!(!st.greets());
+        st.hello = Some(Instant::now() + std::time::Duration::from_secs(60));
+        assert!(st.greets());
+        st.hello = Some(Instant::now());
+        assert!(!st.greets());
+        (st.cfg.bar.edge, st.cfg.bar.pill, st.cfg.bar.pill_folded) = (smooth_core::config::Edge::Bottom, smooth_core::config::PillAt::Top, true);
+        assert!(!st.cfg.bar.pill_tells_status(), "a line has no room for it");
+    }
+    #[test]
+    fn only_the_awaited_answer_is_taken() {
+        let mut a = Ask { said: vec![Said { question: "Why?".into(), ..Default::default() }], run: 2, busy: true, ..Default::default() };
+        assert!(!a.take(1, Step::Text("old".into())) && a.said[0].answer.is_empty());
+        assert!(!a.take(2, Step::Text("Be".into())) && !a.take(2, Step::Text("cause".into())));
+        assert_eq!((a.said[0].answer.as_str(), a.mood()), ("Because", Mood::Thinking));
+        assert!(a.take(2, Step::Done("s".into())));
+        assert_eq!((a.session.as_deref(), a.mood()), (Some("s"), Mood::Happy));
+        // The end of the program after the end of the answer is no news.
+        assert!(!a.take(2, Step::Failed(String::new())) && !a.said[0].failed);
+    }
+    #[test]
+    fn quick_settings_have_one_place() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.bar.edge = smooth_core::config::Edge::Bottom;
+        assert_eq!(st.placed(What::Quick(Quick::Wifi)), What::Quick(Quick::Wifi));
+        st.cfg.bar.drawer = true;
+        assert_eq!(st.placed(What::Quick(Quick::Wifi)), What::Drawer(Quick::Wifi));
+        assert_eq!(st.placed(What::Calendar), What::Calendar);
+        st.cfg.bar.edge = smooth_core::config::Edge::Top;
+        assert_eq!(st.placed(What::Quick(Quick::Main)), What::Quick(Quick::Main), "the corner belongs to the bar");
+    }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });

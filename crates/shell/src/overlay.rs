@@ -9,6 +9,7 @@ use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use smooth_core::color::rgb;
 use smooth_core::config::{Edge, Island, PillShape};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
@@ -42,6 +43,14 @@ pub struct Cargo {
     pub home: Rect,
     /// Where it goes when it is let go now, if anywhere.
     pub to: Option<Landing>,
+}
+
+/// How much room the three buttons of a window take in its corner.
+const BUTTONS: f32 = 148.0;
+/// The drawer in the upper right corner, or on its way there with its lower edge at `low`.
+pub fn drawer_at(ctx: Ctx, (w, h): (f32, f32), low: Option<f32>) -> Rect {
+    let rest = layout::MARGIN;
+    rect(ctx.w - w - rest, low.map_or(rest, |l| smooth_core::layout::pulled(l, h, rest)), w, h)
 }
 
 /// Which island a panel grows out of, if it does.
@@ -123,6 +132,8 @@ pub struct Shown {
     /// An island under the pointer while it is being dragged, and the pointer's place.
     pub held: Option<(Island, f32)>,
     pub cargo: Option<Cargo>,
+    /// Where the lower edge of the drawer is while it is pulled.
+    pub drawer: Option<f32>,
 }
 
 /// The layers of a screen, from the top.
@@ -184,6 +195,10 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
+    /// What says where the drawer is, whether the pointer is on it, and whether a window has the corner.
+    handle: Option<Frame>,
+    warm: bool,
+    taken: bool,
 }
 
 impl Overlay {
@@ -246,6 +261,9 @@ impl Overlay {
             unseen: false,
             kept_off: false,
             hide_at: None,
+            handle: None,
+            warm: false,
+            taken: false,
         };
         win::visible(show, true);
         win::visible(input, true);
@@ -294,6 +312,9 @@ impl Overlay {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
+        if let Some(h) = self.handle.take() {
+            let _ = self.panels.Children()?.Remove(&h.visual);
+        }
         Ok(())
     }
 
@@ -303,8 +324,8 @@ impl Overlay {
             self.forget_strip();
             return;
         }
-        let height = (layout::STRIP * self.scale).round() as i32;
         let bar = &st.cfg.bar;
+        let height = |e: Edge| (if e == bar.edge { layout::strip(st) } else { layout::STRIP } * self.scale).round() as i32;
         let edges: Vec<Edge> = bar.edges().filter(|e| *e == bar.edge || bar.pill_space).collect();
         self.strips.retain(|s| edges.contains(&s.0));
         for e in edges {
@@ -314,7 +335,7 @@ impl Overlay {
             }
         }
         for (e, s) in &self.strips {
-            s.set(&self.m, *e == Edge::Top, height);
+            s.set(&self.m, *e == Edge::Top, height(*e));
         }
         self.strip_at = Some(Instant::now());
     }
@@ -323,21 +344,22 @@ impl Overlay {
         if self.strips.is_empty() || self.strip_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return;
         }
-        let height = (layout::STRIP * self.scale).round() as i32;
+        let height = |e: Edge| (if e == st.cfg.bar.edge { layout::strip(st) } else { layout::STRIP } * self.scale).round() as i32;
         let Some(work) = smooth_platform::taskbar::work_area(self.m.id) else { return };
-        if self.strips.iter().any(|(e, _)| smooth_platform::taskbar::strip_uncovered(work, &self.m, *e == Edge::Top, height)) {
+        if self.strips.iter().any(|(e, _)| smooth_platform::taskbar::strip_uncovered(work, &self.m, *e == Edge::Top, height(*e))) {
             self.reserve(st, true);
         }
     }
     /// The parts of the monitor the bar and a pill on its own need, down to the edge: `left, top, right, bottom`.
     pub fn areas(&self, st: &State) -> Vec<(i32, i32, i32, i32)> {
-        let (m, h) = (&self.m, ((layout::STRIP + 4.0 - layout::MARGIN) * self.scale).round() as i32);
+        let deep = |strip: f32| ((strip + 4.0 - layout::MARGIN) * self.scale).round() as i32;
+        let (m, h, top) = (&self.m, deep(layout::strip(st)), deep(layout::STRIP));
         let bar = match st.cfg.bar.edge {
             Edge::Bottom => (m.x, m.y + m.h - h, m.x + m.w, m.y + m.h),
             Edge::Top => (m.x, m.y, m.x + m.w, m.y + h),
         };
         let pill = self.island(Island::Pill).filter(|_| st.cfg.bar.pill_apart() && !st.cfg.bar.stays()).map(|r| px(r, self.scale));
-        [bar].into_iter().chain(pill.map(|r| (m.x + r.x as i32, m.y, m.x + r.right() as i32, m.y + h))).collect()
+        [bar].into_iter().chain(pill.map(|r| (m.x + r.x as i32, m.y, m.x + r.right() as i32, m.y + top))).collect()
     }
     pub fn forget_strip(&mut self) {
         self.strips.clear();
@@ -453,7 +475,8 @@ impl Overlay {
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                What::Group(_) => layout::beside(cx.ctx, p.from, s, 10.0),
+                What::Drawer(_) => drawer_at(cx.ctx, s, shown.drawer),
+                What::Group(_) => layout::beside(st, cx.ctx, p.from, s, 10.0),
                 w if floats(st, w) => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
@@ -470,7 +493,16 @@ impl Overlay {
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
-                    s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
+                    s.update(&cx, &p.what, r, dirty, if jump || shown.drawer.is_some() { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
+                }
+                (None, Some(p)) if matches!(p.what, What::Drawer(_)) => {
+                    let r = rect_of(&p);
+                    let from = if shown.drawer.is_some() { r } else { rect(r.x, -r.h, r.w, r.h) };
+                    let mut s = Surface::new(&cx, &self.style, size, &p.what, from, anchor)?;
+                    self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                    s.glass.show()?;
+                    s.slide(&cx, r, motion.panel())?;
+                    *slot = Some(s);
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
@@ -486,7 +518,11 @@ impl Overlay {
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
-                    let s = slot.take().unwrap();
+                    let mut s = slot.take().unwrap();
+                    if matches!(s.what, What::Drawer(_)) {
+                        let r = s.rect;
+                        s.slide(&cx, rect(r.x, -r.h, r.w, r.h), motion.retreat())?;
+                    }
                     s.glass.pop_out(motion.popover().mul_f32(0.8))?;
                     self.leaving.push((s, None));
                 }
@@ -498,7 +534,67 @@ impl Overlay {
             self.pictures(motion);
         }
         self.mask(st);
-        Ok(())
+        self.handle(st, motion)
+    }
+
+    /// The part of the screen, in pixels, that the drawer comes out of: `x, y, w, h`.
+    fn zone(&self) -> (i32, i32, i32, i32) {
+        // The buttons of windows know nothing of our own size.
+        let k = |v: f32| (v * self.m.scale).round() as i32;
+        let (gap, w, h) = if self.taken { (BUTTONS, 96.0, 4.0) } else { (0.0, 200.0, 10.0) };
+        (self.m.w - k(gap + w), 0, k(w), k(h))
+    }
+    /// What has to be free of windows for all of the corner, on the desktop: `left, top, right, bottom`.
+    pub fn corner_area(&self) -> (i32, i32, i32, i32) {
+        let (m, k) = (&self.m, |v: f32| (v * self.m.scale) as i32);
+        (m.x + m.w - k(BUTTONS + 96.0), m.y, m.x + m.w, m.y + k(10.0))
+    }
+    pub fn corner(&mut self, st: &State, taken: bool) {
+        if std::mem::replace(&mut self.taken, taken) != taken {
+            self.mask(st);
+            let _ = self.handle(st, Motion { reduced: true, ..Default::default() });
+        }
+    }
+    fn pulls(&self, st: &State) -> bool {
+        st.cfg.bar.drawer() && !self.kept_off && !self.pop.as_ref().is_some_and(|p| matches!(p.what, What::Drawer(_)))
+    }
+    /// Whether a point of the desktop is where the drawer comes out.
+    pub fn on_handle(&self, st: &State, sx: i32, sy: i32) -> bool {
+        let (x, y, w, h) = self.zone();
+        let (px, py) = (sx - self.m.x, sy - self.m.y);
+        self.pulls(st) && (x..x + w).contains(&px) && (y..y + h).contains(&py)
+    }
+    /// A stroke at the edge, brighter under the pointer.
+    fn handle(&mut self, st: &State, motion: Motion) -> Result<()> {
+        if !self.pulls(st) {
+            return self.handle.as_ref().map_or(Ok(()), |h| h.hide(motion.popover()));
+        }
+        let col = if self.warm { st.pal.accent } else { rgb(0x9a9ca3).alpha(0.65) };
+        let (x, _, w, _) = self.zone();
+        if self.handle.is_none() {
+            let f = Frame::new(&self.gfx, (self.m.w as f32, 40.0 * self.scale), 0.0, col)?;
+            self.panels.Children()?.InsertAtBottom(&f.visual)?;
+            self.handle = Some(f);
+        }
+        let f = self.handle.as_ref().unwrap();
+        f.color(&self.gfx, col)?;
+        let k = self.m.scale;
+        let wide = if self.warm { 64.0 } else { 44.0 } * k;
+        f.go(rect(x as f32 + (w as f32 - wide) / 2.0, k.round(), wide, 3.0 * k), 1.5 * k, motion.follow(), motion.popover())
+    }
+    /// The pointer came to the place where the drawer is, or left it.
+    pub fn warm(&mut self, st: &State, motion: Motion, on: bool) {
+        if std::mem::replace(&mut self.warm, on) != on {
+            let _ = self.handle(st, motion);
+        }
+    }
+    /// The drawer goes with the pointer.
+    pub fn pull(&mut self, st: &State, motion: Motion, low: f32) {
+        let ctx = self.ctx;
+        self.with(st, motion, Slot::Pop, |cx, s| {
+            let r = drawer_at(ctx, (s.rect.w, s.rect.h), Some(low));
+            s.slide(cx, r, None)
+        });
     }
 
     /// The picture of a carried window, if any of it is on this screen.
@@ -642,6 +738,10 @@ impl Overlay {
                 let y = if e == Edge::Bottom { self.m.h - strip } else { 0 };
                 v.push((0, y, self.m.w, y + strip, 0));
             }
+        }
+        if self.pulls(st) {
+            let (x, y, w, h) = self.zone();
+            v.push((x, y, x + w, y + h, 0));
         }
         // A pill that is as good as not there leaves its place to what is behind it.
         let none = |b: &&(Island, Surface)| b.0 == Island::Pill && matches!(b.1.what, What::Island(_)) && views::bar::through(st);
@@ -834,6 +934,7 @@ impl Overlay {
     pub fn keep_off(&mut self, st: &State, on: bool) {
         if std::mem::replace(&mut self.kept_off, on) != on {
             self.mask(st);
+            let _ = self.handle(st, Motion { reduced: true, ..Default::default() });
         }
     }
     /// The pointer touches the edge where the bar is hidden: answer at once.

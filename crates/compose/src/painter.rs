@@ -460,6 +460,15 @@ impl<'a> Painter<'a> {
         drop(p);
         unsafe { self.dc.SetTransform(&self.base) }
     }
+    /// Like `inner`, for what is drawn in a space of its own, `k` times smaller than here.
+    pub fn zoomed(&mut self, r: Rect, k: f32, draw: impl FnOnce(&mut Painter)) {
+        let (b, to) = (self.base, self.scale);
+        let base = Matrix3x2 { M11: b.M11 * k, M12: b.M12 * k, M21: b.M21 * k, M22: b.M22 * k, M31: b.M31 + r.x * to, M32: b.M32 + r.y * to };
+        let mut p = Painter::new(self.dc, self.gfx, base, to * k, (r.w / k, r.h / k));
+        draw(&mut p);
+        drop(p);
+        unsafe { self.dc.SetTransform(&self.base) }
+    }
     pub fn clip(&mut self, a: Rect) {
         unsafe { self.dc.PushAxisAlignedClip(&r(a), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) }
         self.clips.push(self.seen);

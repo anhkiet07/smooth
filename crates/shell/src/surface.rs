@@ -4,7 +4,7 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, Beside, Caret, Disc, Frame, Lens, Marquee, Puppet, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::{Color, Palette};
@@ -42,6 +42,10 @@ fn tile(k: f32) -> f32 {
 }
 /// How much an icon grows right under the pointer.
 const GROWTH: f32 = 1.4;
+/// How far from the pointer that is felt.
+const REACH: f32 = 92.0;
+/// Both in a dock, where the icons make room for each other too.
+const DOCK: (f32, f32) = (1.36, 100.0);
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -249,6 +253,8 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
+    disc: Option<(Rect, Option<usize>, Disc)>,
+    bot: Option<(Rect, crate::state::Mood, Puppet)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -280,6 +286,8 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            disc: None,
+            bot: None,
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -331,6 +339,7 @@ impl Page {
             Some((area, total)) => {
                 if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
                     let was = self.body.take();
+                    let end = self.out.tail && was.as_ref().is_none_or(|b| b.scroll >= b.limit() - 1.0);
                     let mut b = Body::new(cx, self.pal, &self.root, area, total)?;
                     if swap {
                         b.scroll = 0.0;
@@ -341,6 +350,10 @@ impl Page {
                     } else if let Some(old) = was {
                         self.drop_part(&old.clip);
                         b.scroll = old.scroll.clamp(0.0, b.limit());
+                        glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
+                    }
+                    if end {
+                        b.scroll = b.limit();
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
                     // It must be in its place before it is seen for the first time.
@@ -411,6 +424,51 @@ impl Page {
                 }
             }
         }
+        match self.out.disc {
+            Some((r, turns)) => {
+                // A record of its own for every cover.
+                let cover = cx.st.cover.as_ref().map(|c| std::rc::Rc::as_ptr(&c.1) as usize);
+                let at = px(r, k);
+                if self.disc.as_ref().is_none_or(|d| (d.0, d.1) != (at, cover) || d.2.stale()) {
+                    if let Some(d) = self.disc.take() {
+                        self.drop_part(d.2.visual());
+                    }
+                    let d = Disc::new(cx.gfx, at, k, |p| views::island::record(p, cx.st, &pal, p.area()))?;
+                    kids.InsertAtTop(d.visual())?;
+                    self.disc = Some((at, cover, d));
+                }
+                self.disc.as_mut().unwrap().2.turn(turns && !cx.motion.reduced)?;
+            }
+            None => {
+                if let Some(d) = self.disc.take() {
+                    self.drop_part(d.2.visual());
+                }
+            }
+        }
+        match self.out.bot {
+            Some((r, mood)) => {
+                let at = px(r, k);
+                if self.bot.as_ref().is_none_or(|b| (b.0, b.1) != (at, mood) || b.2.stale()) {
+                    if let Some(b) = self.bot.take() {
+                        self.drop_part(&b.2.visual);
+                    }
+                    use views::bot;
+                    let moves = if cx.motion.reduced { Default::default() } else { bot::moves(mood) };
+                    let b = Puppet::new(cx.gfx, at, bot::SIZE, bot::EYES, &moves, |p, i| match i {
+                        0 => bot::body(p, &pal, mood),
+                        3 => bot::thought(p, mood),
+                        i => bot::eye(p, &pal, mood, i - 1),
+                    })?;
+                    kids.InsertAtTop(&b.visual)?;
+                    self.bot = Some((at, mood, b));
+                }
+            }
+            None => {
+                if let Some(b) = self.bot.take() {
+                    self.drop_part(&b.2.visual);
+                }
+            }
+        }
         match self.out.marquee.clone() {
             Some((r, t, s)) => {
                 let r = px(r, k);
@@ -472,6 +530,9 @@ impl Page {
                         d.color(cx.gfx, *col)?;
                     }
                     d.go(r, q, cx.motion.follow(), cx.motion.content_in())?;
+                    if cx.st.cfg.bar.docked() && cx.st.cfg.bar.magnify && !cx.motion.reduced && (fresh || live.sprite.r != s.r) {
+                        cx.lens.part(&d.visual.cast()?, Beside::At(r.cx()), DOCK.1 * k, DOCK.0)?;
+                    }
                 }
                 _ => {
                     let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w;
@@ -501,7 +562,11 @@ impl Page {
                     if fresh && s.magnify {
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, 92.0 * k, GROWTH)?;
+                            let (more, reach) = if cx.st.cfg.bar.docked() { DOCK } else { (GROWTH, REACH) };
+                            cx.lens.attach(&holder.cast()?, reach * k, more)?;
+                            if cx.st.cfg.bar.docked() {
+                                cx.lens.part(&l.visual.cast()?, Beside::Holder(&holder.cast()?), reach * k, more)?;
+                            }
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {
@@ -862,6 +927,11 @@ impl Surface {
         } else if sized || other || dirty & views::topics(what) != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
+        self.rect = r;
+        self.glass.move_to(self.shape(cx, r), spring)
+    }
+    /// Another place, with nothing else about it changed.
+    pub fn slide(&mut self, cx: &Cx, r: Rect, spring: Option<Spring>) -> Result<()> {
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }

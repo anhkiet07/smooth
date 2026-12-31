@@ -1,5 +1,5 @@
 //! What stands on the wallpaper, in glass: the day and the time, and a few tiles.
-use crate::layout::{MARGIN, STRIP};
+use crate::layout::{strip, MARGIN};
 use crate::state::{Act, Menu, Seen, State, What};
 use crate::ui::{g, letter};
 use crate::views::bar::{battery_colors, battery_glyph, degrees, sky_glyph};
@@ -163,7 +163,7 @@ const APART: f32 = 14.0;
 /// The groups and their tiles in a window of their own, where the icons of the desktop would be.
 pub fn groups(st: &State, screen: (f32, f32)) -> Vec<(u32, Rect)> {
     let all = st.groups();
-    let foot = if st.cfg.bar.edge == smooth_core::config::Edge::Bottom { STRIP } else { MARGIN };
+    let foot = if st.cfg.bar.edge == smooth_core::config::Edge::Bottom { strip(st) } else { MARGIN };
     let room = screen.1 - stand(screen).1 - EDGE - foot;
     let down = (((room + GAP) / (TILE + GAP)) as usize).max(1);
     let across = all.len().div_ceil(down).max(ACROSS);
@@ -433,11 +433,11 @@ mod tests {
         let v = groups(&st, screen);
         assert_eq!((v[1].1.y, v[2].1.x), (EDGE, EDGE));
         let low = |v: &[(u32, Rect)], h: f32| stand((1536.0, h)).1 + v.last().unwrap().1.bottom();
-        assert!(low(&v, 960.0) <= 960.0 - STRIP);
+        assert!(low(&v, 960.0) <= 960.0 - strip(&st));
         // Where there is no room below they go to the side.
         let v = groups(&st, (1366.0, 700.0));
         assert_eq!(v[2].1.y, EDGE);
-        assert!(low(&v, 700.0) <= 700.0 - STRIP);
+        assert!(low(&v, 700.0) <= 700.0 - strip(&st));
         st.cfg.look.desk_groups = false;
         assert!(groups(&st, screen).is_empty());
     }

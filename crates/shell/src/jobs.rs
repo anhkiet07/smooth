@@ -1,5 +1,6 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
 use smooth_core::agents::Agent;
+use smooth_core::ask::{self, Step};
 use smooth_core::color::Color;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
@@ -12,12 +13,16 @@ use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use smooth_platform::util::{data_dir, hwnd, thread, to_local};
 use smooth_platform::Post;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
@@ -64,6 +69,8 @@ pub enum Msg {
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
+    /// Something of the answer to the question with this number.
+    Answer(u64, Step),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
@@ -420,6 +427,72 @@ pub fn agents(link: &Link) {
         let rows = os::agents::root().and_then(|r| os::agents::read(&r));
         link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
     });
+}
+/// Where Claude Code is on this computer.
+fn claude_code() -> Option<PathBuf> {
+    let at = |var: &str, rest: &str| std::env::var_os(var).map(|d| PathBuf::from(d).join(rest));
+    let known = [at("USERPROFILE", r".local\bin\claude.exe"), at("APPDATA", r"npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe")];
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    known.into_iter().flatten().chain(std::env::split_paths(&path).map(|d| d.join("claude.exe"))).find(|p| p.is_absolute() && p.is_file())
+}
+/// An answer on its way.
+#[derive(Clone, Default)]
+pub struct Asking(Arc<Mutex<(bool, Option<Child>)>>);
+impl Asking {
+    pub fn stop(&self) {
+        let mut a = self.0.lock().unwrap();
+        a.0 = true;
+        if let Some(c) = &mut a.1 {
+            let _ = c.kill();
+        }
+    }
+}
+/// Asks Claude Code, which has no tools here: it sees the question and nothing of the computer.
+pub fn ask(link: &Link, run: u64, question: String, session: Option<String>) -> Asking {
+    let (link, asking) = (link.clone(), Asking::default());
+    let mine = asking.clone();
+    thread("ask", move || {
+        let why = answer(&link, run, &question, session, &mine).err().unwrap_or_default();
+        // It has no meaning once the answer is complete.
+        link.send(Msg::Answer(run, Step::Failed(why)));
+    });
+    asking
+}
+fn answer(link: &Link, run: u64, question: &str, session: Option<String>, asking: &Asking) -> Result<(), String> {
+    let exe = claude_code().ok_or(tr("Claude Code was not found on this computer"))?;
+    // Nothing is in this folder, so it reads no notes of a project.
+    let dir = data_dir().join("claude");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut c = Command::new(exe);
+    c.args(["-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--model", "sonnet"]);
+    c.args(["--system-prompt", ask::MANNER, "--output-format", "stream-json", "--include-partial-messages", "--verbose"]);
+    if let Some(s) = session {
+        c.args(["--resume", &s]);
+    }
+    c.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT").current_dir(dir);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0);
+    let (input, output) = {
+        let mut a = asking.0.lock().unwrap();
+        if a.0 {
+            return Ok(());
+        }
+        let mut child = c.spawn().map_err(|e| e.to_string())?;
+        let ends = (child.stdin.take(), child.stdout.take());
+        a.1 = Some(child);
+        ends
+    };
+    if let Some(mut i) = input {
+        let _ = i.write_all(question.as_bytes());
+    }
+    for line in BufReader::new(output.ok_or("")?).lines().map_while(Result::ok) {
+        if let Some(s) = ask::step(&line, os::util::now()) {
+            link.send(Msg::Answer(run, s));
+        }
+    }
+    if let Some(mut child) = asking.0.lock().unwrap().1.take() {
+        let _ = child.wait();
+    }
+    Ok(())
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
 pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {

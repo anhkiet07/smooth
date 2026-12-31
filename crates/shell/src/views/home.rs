@@ -98,7 +98,7 @@ pub fn draw(ui: &mut Ui) {
     let w = ui.p.measure(&time, 30.0, 600) + 6.0;
     ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
     head.cut_right(10.0);
-    ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
+    ui.text(&if st.greets() { greeting(st) } else { tr("Home").into() }, rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if h.media && st.track.is_some() {
@@ -142,8 +142,7 @@ pub fn draw(ui: &mut Ui) {
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
         } else {
-            let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            ui.out.body = Some((list, list_height(st, on)));
         }
     }
     if has_calendar(st) {
@@ -151,7 +150,7 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
-fn player_target(st: &State, source: &str) -> Option<Act> {
+pub(super) fn player_target(st: &State, source: &str) -> Option<Act> {
     if source.is_empty() {
         return None;
     }
@@ -291,6 +290,10 @@ fn row_height(t: Tab) -> f32 {
         Tab::Notes => 62.0,
     }
 }
+/// The rows, and what is below them.
+pub(super) fn list_height(st: &State, t: Tab) -> f32 {
+    rows(st, t) as f32 * row_height(t) + if t == Tab::Todo { 0.0 } else { 34.0 }
+}
 pub fn ago(st: &State, utc: i64) -> String {
     let s = (super::bar::utc(st) - utc).max(0);
     match s {
@@ -303,7 +306,12 @@ pub fn ago(st: &State, utc: i64) -> String {
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let Some(t) = tab(st) else { return };
+    if st.cfg.home.pages && super::island::leaf(st) == Leaf::Claude {
+        super::island::talk(ui, true);
+        return;
+    }
+    let shown = if st.cfg.home.pages { super::island::list(st) } else { tab(st) };
+    let Some(t) = shown else { return };
     let mut a = ui.p.area();
     let h = row_height(t);
     match t {

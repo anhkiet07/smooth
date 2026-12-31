@@ -5,6 +5,7 @@ use crate::overlay::{floats, grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::ask::Said;
 use smooth_core::config::{Island, PillOpens};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -55,6 +56,7 @@ impl App {
                 self.open(w, Some(at.monitor), from)
             }
             Act::Toggle(w) => {
+                let w = self.st.placed(w);
                 let by_pointer = self.st.cfg.bar.opens() == PillOpens::Hover && matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _)));
                 if w == What::Home && at.slot == Slot::Bar(Island::Pill) && self.shown.panel.is_none() && by_pointer {
                     // A click is only quicker than waiting.
@@ -66,7 +68,7 @@ impl App {
                     self.open(w, Some(at.monitor), from)
                 }
             }
-            Act::Close => self.close(true),
+            Act::Close | Act::Grip => self.close(true),
 
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
@@ -189,6 +191,28 @@ impl App {
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
             }
+            Act::Leaf(l) => {
+                self.st.leaf = l;
+                // Pointed at only, the panel has no keyboard.
+                self.set_field((l == Leaf::Claude && !self.soft).then_some(Field::Ask));
+                if l == Leaf::Claude {
+                    self.st.ask.unread = false;
+                    self.after(Tick::Limits, 0);
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::Ask => self.submit(Field::Ask),
+            Act::AskStop => self.stop_asking(),
+            Act::AskNew => {
+                self.stop_asking();
+                self.st.ask = Ask { run: self.st.ask.run, plan: self.st.ask.plan.take(), ..Default::default() };
+                self.dirty |= topic::VIEW;
+            }
+            Act::AskCopy(i) => {
+                if self.st.ask.said.get(i).is_some_and(|s| self.copy(&smooth_core::ask::plain(&s.answer))) {
+                    self.say(tr("Copied"), "");
+                }
+            }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
@@ -254,6 +278,9 @@ impl App {
             }
 
             Act::Day(d) => {
+                if self.panel() == Some(&What::Home) && self.st.leaf == Leaf::Home {
+                    self.st.leaf = Leaf::Calendar;
+                }
                 self.turn_to(d);
             }
             Act::Month => {
@@ -549,6 +576,17 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::Ask => {
+                if text.is_empty() || self.st.ask.busy {
+                    return;
+                }
+                clear(self);
+                let a = &mut self.st.ask;
+                (a.run, a.busy) = (a.run + 1, true);
+                a.said.push(Said { question: text.clone(), ..Default::default() });
+                self.asking = Some(jobs::ask(&self.link, a.run, text, a.session.clone()));
+                self.dirty |= topic::VIEW;
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -625,6 +663,18 @@ impl App {
             }
             Field::Name | Field::Font | Field::Github | Field::Group => self.set_field(None),
         }
+    }
+    /// What was said so far stays. A question nothing was said to goes back to where it was written.
+    fn stop_asking(&mut self) {
+        let Some(a) = self.asking.take() else { return };
+        a.stop();
+        self.st.ask.busy = false;
+        if let Some(s) = self.st.ask.said.pop_if(|s| s.answer.is_empty()) {
+            if self.st.draft(Field::Ask).is_empty() {
+                self.st.drafts.insert(Field::Ask, TextBox::new(&s.question));
+            }
+        }
+        self.dirty |= topic::VIEW | topic::EDIT;
     }
     /// Fields that hold a setting take effect when they are left.
     pub fn commit_field(&mut self) {

@@ -5,6 +5,7 @@ use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::ask::Said;
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Agents, Config, Island, PillAt, PillShape};
 use smooth_core::date::Date;
@@ -141,7 +142,65 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        _ if name.starts_with("bar-status") => {
+            st.cfg.bar.edge = smooth_core::config::Edge::Bottom;
+            st.cfg.bar.pill = smooth_core::config::PillAt::Top;
+            st.cfg.bar.pill_status = true;
+            st.code = None;
+            if name.starts_with("bar-status-dock") {
+                st.cfg.bar.dock = true;
+                st.cfg.home.pages = true;
+                st.cfg.ai.ask = true;
+                (st.cfg.bar.drawer, st.cfg.bar.quiet_corner) = (true, true);
+                st.cfg.bar.order = vec![Island::Disk, Island::Memory, Island::Cpu, Island::Apps, Island::Status, Island::Ai];
+            }
+            if !name.ends_with("-music") {
+                st.track = None;
+                st.events.clear();
+                st.own.clear();
+                st.agents = None;
+            }
+            if name == "bar-status-charging" {
+                st.battery = st.battery.map(|b| os::power::Battery { percent: 85, plugged: true, charging: true, ..b });
+            }
+            st.bot = [Mood::Curious, Mood::Happy, Mood::Wink, Mood::Love, Mood::Surprised, Mood::Sleepy, Mood::Hungry].into_iter().find(|m| name == format!("bar-status-{m:?}").to_lowercase());
+            if name == "bar-status-hello" {
+                st.hello = Some(Instant::now() + Duration::from_secs(60));
+            }
+            return Some(vec![]);
+        }
         "home" => What::Home,
+        "leaf-claude" | "leaf-claude-thinking" | "leaf-claude-new" => {
+            (st.cfg.home.pages, st.cfg.bar.pill, st.cfg.ai.ask, st.leaf, st.field) = (true, PillAt::Top, true, Leaf::Claude, Some(Field::Ask));
+            let said = |question: &str, answer: &str| Said { question: question.into(), answer: answer.into(), failed: false };
+            if name != "leaf-claude-new" {
+                st.ask.said = vec![
+                    said("How far away is the moon?", "About 384,400 km on average. It comes as near as 363,300 km and goes as far as 405,500 km."),
+                    said("And how long does its light take to get here?", "Around 1.3 seconds."),
+                ];
+            }
+            if name == "leaf-claude-thinking" {
+                st.ask.said[1].answer.clear();
+                st.ask.busy = true;
+            }
+            What::Home
+        }
+        _ if name.starts_with("leaf-") => {
+            st.cfg.ai.ask = true;
+            const ALL: [Leaf; 9] = [Leaf::Home, Leaf::Music, Leaf::Weather, Leaf::Calendar, Leaf::Todo, Leaf::Focus, Leaf::Stash, Leaf::Notes, Leaf::Controls];
+            (st.cfg.home.pages, st.cfg.bar.pill, st.leaf) = (true, PillAt::Top, ALL.into_iter().find(|l| name[5..] == format!("{l:?}").to_lowercase())?);
+            match st.leaf {
+                Leaf::Stash => copy(st),
+                Leaf::Focus => st.timer = None,
+                Leaf::Music => {
+                    st.cfg.feeds.lyrics = true;
+                    let lines = vec![(60.0, "And the harbour lights are calling".into()), (90.0, "All the boats back to the shore".into())];
+                    st.lyrics = st.track.as_ref().map(|t| (song_key(t), vec![smooth_core::lyrics::Song { duration: t.duration, lines }]));
+                }
+                _ => {}
+            }
+            What::Home
+        }
         "home-apart" | "calendar" | "calendar-pulled" => {
             (st.cfg.bar.pill, st.month) = (PillAt::Top, name != "home-apart");
             st.pull = if name == "calendar-pulled" { -2.4 } else { 0.0 };
@@ -224,7 +283,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
-        "tray-quick" | "tray-pins" | "tray-bar" => {
+        "drawer" => What::Drawer(Quick::Main),
+        "drawer-idle" => {
+            st.track = None;
+            What::Drawer(Quick::Main)
+        }
+        "tray-quick" | "tray-drawer" | "tray-pins" | "tray-bar" => {
             for (id, label) in [
                 ("Microsoft.Windows.Explorer", "Explorer"),
                 (r"C:\Windows\System32\notepad.exe", "Notepad"),
@@ -253,6 +317,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     return Some(vec![]);
                 }
                 "tray-quick" => What::Quick(Quick::Main),
+                "tray-drawer" => What::Drawer(Quick::Main),
                 _ => What::Quick(Quick::Tray),
             }
         }
@@ -535,6 +600,20 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
                 p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, col);
             }
         }
+        if let Some((r, _)) = out.disc {
+            p.inner(r, |p| views::island::record(p, st, &c, p.area()));
+        }
+        if let Some((r, mood)) = out.bot {
+            use views::bot;
+            // It draws in its own space.
+            for i in 0..4 {
+                p.zoomed(r, r.h / bot::SIZE.1, |p| match i {
+                    0 => bot::body(p, &c, mood),
+                    3 => bot::thought(p, mood),
+                    i => bot::eye(p, &c, mood, i - 1),
+                });
+            }
+        }
         if let Some((r, t, s)) = &out.marquee {
             p.text(t, *r, *s);
         }
@@ -546,7 +625,8 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            p.inner(rect(r.x, r.y, r.w, h), |p| {
+            let y = if out.tail { r.y - (h - r.h).max(0.0) } else { r.y };
+            p.inner(rect(r.x, y, r.w, h), |p| {
                 let mut ui = Ui::on(p, st, ctx, c);
                 views::body(&mut ui, w);
                 let o = ui.out;

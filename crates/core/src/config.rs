@@ -248,6 +248,8 @@ pub struct Bar {
     pub apps_on: AppsOn,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
+    /// The quick settings come out of the upper right corner, too.
+    pub drawer: bool,
     pub hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
@@ -278,12 +280,18 @@ pub struct Bar {
     pub pill_sheen: bool,
     /// At the top it stays when the bar hides.
     pub pill_stays: bool,
+    /// It has the network and the battery on it, and greets only at the start.
+    pub pill_status: bool,
+    /// Now and then a small robot takes the place of the time on it.
+    pub pill_bot: bool,
     /// Put away for now, down to a thin line. Not for longer than the program runs.
     #[serde(skip)]
     pub pill_folded: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
+    /// The apps stand on a tray of their own in the middle, large, and the rest is in the corners.
+    pub dock: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
@@ -296,6 +304,8 @@ pub struct Bar {
     pub tray_pins: Vec<String>,
     /// They sit among Wi-Fi and volume instead of on an island of their own.
     pub tray_joined: bool,
+    /// No sound and no tray icons on the bar: they are in the drawer.
+    pub quiet_corner: bool,
 }
 
 impl Bar {
@@ -320,6 +330,10 @@ impl Bar {
     /// The calendar opens at the clock, because the pill is far away from it. Without a clock it stays in the pill.
     pub fn calendar_at_clock(&self) -> bool {
         self.pill_apart() && self.order.contains(&Island::Status)
+    }
+    /// Whether the upper right corner can be pulled. With the bar there it belongs to the bar.
+    pub fn drawer(&self) -> bool {
+        self.drawer && self.edge == Edge::Bottom
     }
     /// Whether it has a black of its own.
     pub fn ink(&self) -> bool {
@@ -350,6 +364,18 @@ impl Bar {
         } else {
             PillShape::Island
         }
+    }
+    /// Whether the network and the battery are on the pill, so that they need not be next to the clock.
+    pub fn pill_tells_status(&self) -> bool {
+        self.pill_status && (self.pill_apart() || self.order.contains(&Island::Pill)) && (self.shape() == PillShape::Island || self.shape() == PillShape::Notch && self.pill_words)
+    }
+    /// Whether the pill and the drawer have all there is next to the clock.
+    pub fn rests(&self) -> bool {
+        self.quiet_corner && self.pill_tells_status() && self.drawer()
+    }
+    /// A dock needs the middle of the lower edge for itself.
+    pub fn docked(&self) -> bool {
+        self.dock && self.pill_apart()
     }
     /// The pill touches the edge, so its upper corners are square.
     pub fn joined(&self) -> bool {
@@ -410,6 +436,8 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    /// One thing at a time, side by side, instead of all of them below each other.
+    pub pages: bool,
     pub focus_minutes: i64,
 }
 
@@ -479,6 +507,8 @@ pub struct Ai {
     pub count: Count,
     pub detail: Detail,
     pub warn: bool,
+    /// Questions to Claude Code on a page of the pill's panel.
+    pub ask: bool,
     /// By account. For the others see `usage::seats`.
     pub accounts: BTreeMap<String, Seat>,
 }
@@ -531,6 +561,7 @@ impl Default for Bar {
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
+            drawer: false,
             hide: Hide::Never,
             reserve_space: true,
             pill_space: true,
@@ -548,9 +579,12 @@ impl Default for Bar {
             pill_glow: true,
             pill_sheen: true,
             pill_stays: true,
+            pill_status: false,
+            pill_bot: false,
             pill_folded: false,
             icon_size: 26.0,
             magnify: true,
+            dock: false,
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
@@ -560,12 +594,13 @@ impl Default for Bar {
             start_pins: None,
             tray_pins: vec![],
             tray_joined: false,
+            quiet_corner: false,
         }
     }
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, pages: false, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -596,7 +631,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, ask: false, accounts: BTreeMap::new() }
     }
 }
 impl Ai {

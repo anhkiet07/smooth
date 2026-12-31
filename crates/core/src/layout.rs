@@ -112,9 +112,37 @@ pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32
     }
 }
 
+/// Where a panel pulled out of the upper edge is: its top, with its lower edge at `low`. Below its place it follows
+/// only reluctantly.
+pub fn pulled(low: f32, h: f32, rest: f32) -> f32 {
+    let y = low - h;
+    if y > rest {
+        rest + (y - rest) * 0.14
+    } else {
+        y
+    }
+}
+/// Whether it stays out when it is let go: the way it was going decides, or else how much of it is out.
+/// `speed` in units a second, downwards.
+pub fn stays_out(low: f32, h: f32, speed: f32) -> bool {
+    if speed.abs() > 500.0 {
+        speed > 0.0
+    } else {
+        low > h * 0.4
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_pulled_panel() {
+        assert_eq!(pulled(100.0, 440.0, 8.0), -340.0);
+        assert_eq!(pulled(448.0, 440.0, 8.0), 8.0);
+        assert!((8.0..30.0).contains(&pulled(548.0, 440.0, 8.0)));
+        assert!(stays_out(60.0, 440.0, 900.0) && !stays_out(400.0, 440.0, -900.0));
+        assert!(stays_out(200.0, 440.0, 0.0) && !stays_out(100.0, 440.0, 0.0));
+    }
     #[test]
     fn a_dropped_window_stays_on_its_screen() {
         let work = rect(-1920.0, 360.0, 1920.0, 1040.0);

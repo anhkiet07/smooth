@@ -17,6 +17,49 @@ pub const PILL_H: f32 = 46.0;
 /// How wide the words in the pill are while there are lyrics.
 const WORDS: f32 = 270.0;
 pub const SLOT: f32 = 42.0;
+/// A dock: the room around an icon, at its ends, and for a line between two parts of it.
+const DOCK_ROOM: f32 = 9.0;
+const DOCK_END: f32 = 13.0;
+const DOCK_LINE: f32 = 15.0;
+/// The recycle bin, and its picture.
+const BIN: &str = "shell:RecycleBinFolder";
+const BIN_ICON: &str = "preview:::{645FF040-5081-101B-9F08-00AA002F954E}";
+/// How large the icons of the apps are.
+fn icon_size(st: &State) -> f32 {
+    let size = st.cfg.bar.icon_size;
+    if st.cfg.bar.docked() {
+        (size * 1.7).round()
+    } else {
+        size
+    }
+}
+pub fn slot(st: &State) -> f32 {
+    if st.cfg.bar.docked() {
+        icon_size(st) + DOCK_ROOM
+    } else {
+        SLOT
+    }
+}
+/// What the island of the apps needs besides them.
+pub fn around(st: &State) -> f32 {
+    if st.cfg.bar.docked() {
+        2.0 * (DOCK_END + DOCK_LINE + slot(st))
+    } else {
+        10.0 + SLOT
+    }
+}
+/// How high an island is at rest, other than the pill.
+pub fn height(st: &State, i: Island) -> f32 {
+    if i == Island::Apps && st.cfg.bar.docked() {
+        icon_size(st) + 20.0
+    } else {
+        H
+    }
+}
+/// The highest thing at the edge of the bar.
+pub fn tall(st: &State) -> f32 {
+    PILL_H.max(height(st, Island::Apps))
+}
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
 /// The picture of a screenshot in the pill.
@@ -63,7 +106,7 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+    let h = if i == Island::Pill { pill_height(st) } else { height(st, i) };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     let w = f.x.ceil();
@@ -168,6 +211,11 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Pill if quiet(st) && st.cfg.bar.pill_tells_status() => {
+            let net = if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name };
+            let net = format!("{}, {net}", st.clock(minutes(st.now)));
+            st.battery.map_or(net.clone(), |b| format!("{net}, {}", smooth_core::i18n::percent(b.percent)))
+        }
         _ => String::new(),
     }
 }
@@ -186,6 +234,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
                         To::Update => Act::Open(What::Update),
+                        To::Claude => Act::Open(What::Home),
                     },
                 )
             }
@@ -355,6 +404,11 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
+/// Whether there is nothing to say next to the clock: only a microphone or a camera in use is not told elsewhere.
+pub fn at_rest(st: &State) -> bool {
+    st.cfg.bar.rests() && st.cfg.home.pages && st.in_use.microphone.is_empty() && st.in_use.camera.is_empty()
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
@@ -379,7 +433,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             };
             let seen = st.seen(ctx.monitor);
-            if let Some(w) = st.weather.as_ref().filter(|_| !seen.weather) {
+            // The pill has the time, the network and the battery. Here are only the ways to what belongs to them.
+            let told = st.cfg.bar.pill_tells_status();
+            // Its panel has these on pages of their own.
+            let paged = |l| told && st.cfg.home.pages && super::island::leaves(st).contains(&l);
+            if let Some(w) = st.weather.as_ref().filter(|_| !seen.weather && !paged(Leaf::Weather)) {
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
                     f.gap(5.0);
@@ -396,28 +454,31 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.icon(g::CAMERA, 13.0, c.good);
                     f.gap(7.0);
                 }
-                f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
-                f.gap(8.0);
-                f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
-                if let Some(b) = st.battery.as_ref().filter(|_| !seen.battery) {
+                if !told {
+                    f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
                     f.gap(8.0);
-                    let (glyph, number) = battery_colors(&c, b);
-                    f.icon(battery_glyph(b), 17.0, glyph);
-                    f.gap(3.0);
-                    f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, number);
+                }
+                if !st.cfg.bar.rests() {
+                    f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
+                }
+                if let Some(b) = st.battery.as_ref().filter(|_| !seen.battery && !told) {
+                    f.gap(8.0);
+                    battery(f, b);
                 }
             });
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
             let (name, opens) = if st.cfg.bar.calendar_at_clock() { (tr("Calendar"), What::Calendar) } else { (tr("Home"), What::Home) };
             // It is also the way to the calendar, so it only goes while there is another one.
-            if !(seen.clock && seen.calendar) {
+            if !(seen.clock && seen.calendar || paged(Leaf::Calendar)) {
                 chunk(f, name, now, Act::Toggle(opens), &mut |f| {
-                    f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
-                    f.gap(7.0);
-                    f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+                    f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, if told { c.text } else { c.dim });
+                    if !told {
+                        f.gap(7.0);
+                        f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+                    }
                 });
             }
-            if st.cfg.bar.tray_joined {
+            if st.cfg.bar.tray_joined && !st.cfg.bar.rests() {
                 tray(f, st, ctx);
             }
             f.gap(6.0);
@@ -557,29 +618,43 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
-    let icon = st.cfg.bar.icon_size;
-    f.gap(5.0);
-    f.add(SLOT, |ui, r| {
-        let a = r.center(36.0, 32.0);
-        ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
+    let (dock, icon, wide) = (st.cfg.bar.docked(), icon_size(st), slot(st));
+    // Where a finger or the pointer finds it, and how it lights up. In a dock it grows instead.
+    let place = if dock { (wide, icon + 12.0) } else { (38.0, 34.0) };
+    f.gap(if dock { DOCK_END } else { 5.0 });
+    f.add(wide, |ui, r| {
+        let a = if dock { r.center(place.0, place.1) } else { r.center(36.0, 32.0) };
+        ui.out.sprites.push(Sprite { key: START.into(), r: if dock { r.offset(0.0, -3.0).center(icon * 1.24, icon * 1.24) } else { a.center(icon, icon) }, draw: Drawn::Mark, magnify: true });
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
+        if dock {
+            s.glow = None;
+            s.tip = Some(tr("Start").into());
+        }
     });
     let tasks = st.tasks_on(ctx.monitor);
     let n = tasks.len().min(ctx.apps);
-    for t in &tasks[..n] {
-        f.add(SLOT, |ui, r| {
+    // Between what always stands here and what is only running.
+    let split = tasks[..n].iter().rposition(|t| t.pinned).map(|i| i + 1).filter(|i| dock && *i < n);
+    for (i, t) in tasks[..n].iter().enumerate() {
+        if split == Some(i) {
+            line(f, "line:running");
+        }
+        f.add(wide, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
             let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
-            let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+            let s = ui.spot(r.center(place.0, place.1), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
-            let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
+            if dock {
+                s.glow = None;
+            }
+            let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - if dock { 3.0 } else { 1.0 }, icon, icon);
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
@@ -587,7 +662,9 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
             if !t.windows.is_empty() {
-                let w = if on {
+                let w = if dock {
+                    4.6
+                } else if on {
                     16.0
                 } else if t.windows.len() > 1 {
                     9.0
@@ -598,21 +675,47 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     c.warn
                 } else if on {
                     c.accent
+                } else if dock {
+                    c.dim
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+                ui.out.sprites.push(Sprite {
+                    key: format!("dot:{}", t.id),
+                    r: if dock { rect(r.cx() - w / 2.0, r.bottom() - 7.6, w, w) } else { rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4) },
+                    draw: Drawn::Dot(col),
+                    magnify: false,
+                });
             }
         });
     }
     if n < tasks.len() {
-        f.add(SLOT, |ui, r| {
+        f.add(wide, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });
     }
-    f.gap(5.0);
+    if dock {
+        line(f, "line:bin");
+        f.add(wide, |ui, r| {
+            let draw = match ui.st.icon(BIN_ICON) {
+                Some(b) => Drawn::Icon(b, 1.0),
+                None => Drawn::Letter(tr("Recycle Bin").into()),
+            };
+            ui.out.sprites.push(Sprite { key: "bin:".into(), r: r.offset(0.0, -3.0).center(icon, icon), draw, magnify: true });
+            let s = ui.spot(r.center(place.0, place.1), tr("Recycle Bin"), 11.0, Act::Url(BIN.into()));
+            s.glow = None;
+            s.tip = Some(tr("Recycle Bin").into());
+            s.pic = Some("bin:".into());
+        });
+    }
+    f.gap(if dock { DOCK_END } else { 5.0 });
+}
+/// A line between two parts of a dock. It moves aside with the icons.
+fn line(f: &mut Flow, key: &str) {
+    let col = f.c.faint;
+    f.add(DOCK_LINE, |ui, r| ui.out.sprites.push(Sprite { key: key.into(), r: r.offset(0.0, -1.0).center(1.4, r.h - 24.0), draw: Drawn::Dot(col), magnify: false }));
 }
 
 /// What an agent is up to.
@@ -674,7 +777,70 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
+fn battery(f: &mut Flow, b: &smooth_platform::power::Battery) {
+    let (glyph, number) = battery_colors(&f.c, b);
+    f.icon(battery_glyph(b), 17.0, glyph);
+    f.gap(3.0);
+    f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, number);
+}
+/// The battery as a ring: at the charger with a bolt in it, otherwise with its number.
+pub(super) fn charge_ring(ui: &mut Ui, b: &smooth_platform::power::Battery, r: Rect, radius: f32) {
+    let c = ui.c;
+    let (col, _) = battery_colors(&c, b);
+    ui.p.ring(r.cx(), r.cy(), radius, radius * 0.27, b.percent as f32 / 100.0, col, c.track);
+    if b.plugged {
+        ui.p.icon(g::BOLT, r, radius * 0.95, col);
+    } else {
+        ui.center(&b.percent.to_string(), r, radius * 0.79, 600, c.dim);
+    }
+}
 fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
+    let c = f.c;
+    let status = quiet(st) && st.cfg.bar.pill_tells_status();
+    let idle = st.pill() == Pill::Idle;
+    if !status || idle && st.greets() {
+        return news(f, st, ctx);
+    }
+    // The same room on both sides, so that the time is in the middle.
+    let radius = if f.h < 40.0 { 10.0 } else { 12.5 };
+    let side = 2.0 * radius + 2.0;
+    let ring = |f: &mut Flow| {
+        if let Some(b) = &st.battery {
+            f.add(side, |ui, r| charge_ring(ui, b, r, radius));
+        }
+    };
+    let net = |f: &mut Flow, w: f32| f.add(w, |ui, r| ui.p.icon(net_glyph(st), r, 16.0, if st.net.online { c.text } else { c.dim }));
+    if idle {
+        f.gap(11.0);
+        ring(f);
+        f.gap(34.0);
+        let (time, like) = (st.clock(minutes(st.now)), st.clock(20 * 60));
+        match st.bot {
+            Some(mood) => {
+                // In the place of the time, which is as wide as before.
+                let w = f.sh.measure(&time, 17.0, 700, None).0.max(f.sh.measure(&like, 17.0, 700, None).0).ceil() + 1.0;
+                let h = f.h - if f.h < 40.0 { 4.0 } else { 8.0 };
+                f.add(w, |ui, r| ui.out.bot = Some((r.center(h * super::bot::SIZE.0 / super::bot::SIZE.1, h), mood)));
+            }
+            None => f.sized(&time, &like, 17.0, 700, c.text),
+        }
+        f.gap(34.0);
+        net(f, side);
+        f.gap(11.0);
+    } else {
+        news(f, st, ctx);
+        f.add(1.0, |ui, r| ui.p.fill(r.center(1.0, 16.0), 0.5, c.line));
+        f.gap(11.0);
+        f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+        f.gap(9.0);
+        net(f, 18.0);
+        f.gap(9.0);
+        ring(f);
+        f.gap(11.0);
+    }
+}
+/// What there is to say, without what always stands there.
+fn news(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
     // A notch has room for one line.
     let low = f.h < 40.0;

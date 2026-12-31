@@ -71,6 +71,10 @@ Groups of apps and files are a third such window, where Explorer has its icons. 
 The groups are in the settings, the rest comes from the two desktop folders, which are watched (`core::groups::shown`). Whatever is in no group goes
 into a last tile, so nothing that lands on the desktop can go unnoticed.
 
+The wide panel of the pill (`views/island.rs`) shows one page at a time, all of one size, so the arrows stay under the pointer. A page is only there
+while it has something to show. Quick settings have one place: with the drawer on, `State::placed` sends every way to them into the corner. What the
+pill, the drawer and the pages already tell is left out of the bar. The one exception is a microphone or a camera in use, which nothing else tells.
+
 ## Movement
 
 `motion` describes springs by angular frequency and damping, and keeps an exact model of each one that runs. When a movement is
@@ -252,6 +256,12 @@ is shown instead.
 
 The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
 comes forward instead. A message never puts a window away, as a click on the icon does.
+
+## Asking Claude
+
+A question goes to `claude.exe` of Claude Code, started for that one question without a window and without tools, in an empty folder of its own
+(`jobs::ask`). The text comes in pieces, line by line as JSON (`core::ask`). The next question names the session, so Smooth keeps no history itself.
+Every question has a number, and what still comes of a stopped one is dropped. Nothing runs between two questions.
 
 ## Uninstalling
 

@@ -50,6 +50,8 @@ pub enum Tick {
     Stats,
     /// Something the pill shows has run out.
     Pill,
+    /// The robot comes or goes.
+    Bot,
     Windows,
     /// Is anything covering a screen?
     Look,
@@ -109,6 +111,10 @@ struct TrayMenu {
 const GIVE_BACK: u32 = 3;
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
+/// How long the robot stays away: the first time, and between its visits.
+const BOT_AWAY: [u64; 2] = [8_000, 40_000];
+/// How long it greets after the start.
+const HELLO: Duration = Duration::from_secs(60);
 /// How often to look for a new version, in milliseconds.
 const LOOK: u64 = 6 * 60 * 60_000;
 
@@ -175,6 +181,8 @@ pub struct App {
     pub motion: Motion,
     pub run: Run,
     pub link: Link,
+    /// The question Claude is at.
+    pub asking: Option<jobs::Asking>,
     rx: Receiver<Msg>,
     host: isize,
     pub to: Services,
@@ -206,6 +214,8 @@ pub struct App {
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
+    /// When the wheel last turned a page.
+    pub leafed: Instant,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -326,6 +336,7 @@ impl App {
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
+            asking: None,
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
@@ -341,6 +352,7 @@ impl App {
             switch_cursor: None,
             key_used: false,
             turned: 0,
+            leafed: Instant::now(),
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,
@@ -399,6 +411,7 @@ impl App {
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        a.st.hello = Some(now + HELLO);
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -584,9 +597,22 @@ impl App {
             Some(s) => self.later(Tick::Line, (s * 1000.0) as u64 + 20),
             None => self.cancel(Tick::Line),
         }
+        // The robot comes only when there is somebody to see it and nothing else to say.
+        let seen = self.visible && !self.game && self.screens.iter().any(|s| s.side.shows(Island::Pill));
+        let free = seen && !self.motion.reduced && self.shown.panel.is_none() && self.st.cfg.bar.pill_bot && self.st.cfg.bar.pill_tells_status();
+        if free && self.st.pill() == crate::state::Pill::Idle && !self.st.greets() {
+            if !self.waiting(Tick::Bot) {
+                self.after(Tick::Bot, if self.st.bot.is_some() { (crate::views::bot::STAY * 1000.0) as u64 } else { BOT_AWAY[(self.st.visits > 0) as usize] });
+            }
+        } else if self.st.bot.is_some() {
+            self.after(Tick::Bot, 1);
+        } else {
+            self.cancel(Tick::Bot);
+        }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.notice.as_ref().map(|n| n.1), self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends =
+            [self.st.volume_until, self.st.hello, self.st.notice.as_ref().map(|n| n.1), self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -662,6 +688,19 @@ impl App {
                 self.shot_expires();
                 self.dirty |= topic::PILL | topic::NOTES;
             }
+            Tick::Bot => {
+                self.st.bot = match self.st.bot {
+                    Some(_) => None,
+                    None => {
+                        let night = !(5..23).contains(&(smooth_core::date::minutes(self.st.now) / 60));
+                        let low = self.st.battery.is_some_and(|b| !b.plugged && b.percent <= 20);
+                        let moods = crate::views::bot::moods(night, low);
+                        self.st.visits += 1;
+                        Some(moods[(self.st.visits - 1) % moods.len()])
+                    }
+                };
+                self.dirty |= topic::PILL;
+            }
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
@@ -726,8 +765,8 @@ impl App {
             }
             Tick::Rescan => {
                 let cmd = match self.panel() {
-                    Some(What::Quick(Quick::Wifi)) => net::Cmd::Scan,
-                    Some(What::Quick(Quick::Bluetooth)) => net::Cmd::Devices,
+                    Some(What::Quick(Quick::Wifi) | What::Drawer(Quick::Wifi)) => net::Cmd::Scan,
+                    Some(What::Quick(Quick::Bluetooth) | What::Drawer(Quick::Bluetooth)) => net::Cmd::Devices,
                     _ => return,
                 };
                 let _ = self.to.net.send(cmd);
@@ -789,7 +828,7 @@ impl App {
             Tick::TrayClick => {
                 self.tray_click = None;
                 let ours = self.screens.iter().any(|s| s.input == wins::foreground());
-                if !ours && !self.soft && self.tray_menu.is_none() && self.panel().is_some_and(|p| matches!(p, What::Quick(_))) {
+                if !ours && !self.soft && self.tray_menu.is_none() && self.panel().is_some_and(|p| matches!(p, What::Quick(_) | What::Drawer(_))) {
                     self.close(false);
                 }
             }
@@ -1224,6 +1263,22 @@ impl App {
                 }
                 self.limits();
             }
+            Msg::Answer(run, step) => {
+                let over = st.ask.take(run, step);
+                self.dirty |= topic::VIEW;
+                if over {
+                    self.asking = None;
+                    self.after(Tick::Limits, 0);
+                    if self.panel() != Some(&What::Home) || crate::views::island::leaf(&self.st) != Leaf::Claude {
+                        self.st.ask.unread = true;
+                        let words = self.st.ask.said.last().map(|s| smooth_core::ask::plain(&s.answer)).unwrap_or_default();
+                        self.say("Claude", &words);
+                        if let Some(t) = &mut self.st.toast {
+                            t.to = To::Claude;
+                        }
+                    }
+                }
+            }
             Msg::Release(a) => self.newest(a),
             Msg::Fetched(v) => {
                 if st.update.busy() {
@@ -1329,7 +1384,20 @@ impl App {
     fn wallpaper_glass(&self) -> bool {
         matches!(self.st.cfg.look.glass, Glass::Wallpaper | Glass::Liquid) || (self.st.cfg.look.glass == Glass::Live && !util::win11())
     }
+    /// How fine the icons have to be. Those in a dock are larger, and grow from there.
+    fn sharpen(&mut self) {
+        let fine = self.screens.iter().any(|s| s.scale > 1.55);
+        let px = match (self.st.cfg.bar.docked(), fine) {
+            (true, true) => 192,
+            (true, false) | (false, true) => 96,
+            _ => 64,
+        };
+        if crate::icons::SIZE.swap(px, Relaxed) != px {
+            self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+        }
+    }
     pub fn restyle(&mut self) {
+        self.sharpen();
         let solid = self.solid();
         let use_wall = self.wallpaper_glass();
         for s in &mut self.screens {
@@ -1422,10 +1490,6 @@ impl App {
         }
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
         self.st.main = self.st.monitor;
-        let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
-        if crate::icons::SIZE.swap(px, Relaxed) != px {
-            self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
-        }
         self.restyle();
         // Both take a while to answer, and the panel that shows them should open complete.
         let _ = self.to.light.send(power::Cmd::Refresh);
@@ -1658,6 +1722,12 @@ impl App {
                 covered.push(s.m.id);
             }
         }
+        // Beside the buttons of a window, or all of the corner.
+        for n in 0..self.screens.len() {
+            let (id, area) = (self.screens[n].m.id, self.screens[n].corner_area());
+            let taken = self.st.cfg.bar.drawer() && self.st.wins.iter().any(|w| !w.minimized && wins::reaches(w.hwnd, id, area));
+            self.screens[n].corner(&self.st, taken);
+        }
         if let Some(s) = self.screens.first() {
             let over = |a| self.st.wins.iter().any(|w| !w.minimized && wins::reaches(w.hwnd, s.m.id, a));
             let seen = crate::desk::seen(&self.st, (s.m.x, s.m.y, s.m.w, s.m.h), s.scale, over);
@@ -1717,7 +1787,7 @@ impl App {
                 self.after(Tick::Look, 400);
             }
             let s = &self.screens[n];
-            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
+            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what) || matches!(p.what, What::Drawer(_)));
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
             // A screenshot preview can float above the pill while the other islands stay hidden.
@@ -1862,6 +1932,7 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        let what = self.st.placed(what);
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
@@ -1878,6 +1949,9 @@ impl App {
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
+            if matches!(what, What::Drawer(_)) {
+                return Some(rect(self.screen(monitor)?.ctx.w, 0.0, 0.0, 0.0));
+            }
             let s = self.screen(monitor)?;
             if !crate::overlay::floats(&self.st, &what) {
                 return s.island(island).or_else(|| s.island(Island::Pill));
@@ -1952,7 +2026,7 @@ impl App {
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
-        let watch = matches!(w, What::Quick(Quick::Sound));
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Drawer(Quick::Sound));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
@@ -1974,8 +2048,13 @@ impl App {
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
+                self.st.leaf = crate::views::island::first(&self.st);
+                self.st.ask.unread = false;
+                if self.st.cfg.home.pages {
+                    let _ = self.to.light.send(power::Cmd::Refresh);
+                }
             }
-            What::Quick(q) => {
+            What::Quick(q) | What::Drawer(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);
                 let _ = self.to.light.send(power::Cmd::Refresh);
                 match q {
@@ -2075,7 +2154,7 @@ impl App {
     }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
-        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)))))
+        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)) | (What::Drawer(_), What::Drawer(_)))))
     }
 
     // Things that happen to the user.
@@ -2141,8 +2220,8 @@ impl App {
         self.dirty |= topic::NOTES;
     }
     /// Whether the tray icons are shown in a panel, which has the keyboard. On the bar they leave it where it is.
-    fn tray_in_panel(&self) -> bool {
-        self.panel() == Some(&What::Quick(Quick::Main))
+    pub fn tray_in_panel(&self) -> bool {
+        matches!(self.panel(), Some(What::Quick(Quick::Main) | What::Drawer(Quick::Main)))
     }
     /// A tray app can only take focus for its menu if the foreground app grants it. Until the menu is gone the bar stays
     /// below it.
@@ -2470,7 +2549,7 @@ impl App {
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
         }
-        if was.bar.ink() != now.bar.ink() || was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
+        if was.bar.ink() != now.bar.ink() || was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size || was.bar.docked() != now.bar.docked() {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;
@@ -2506,6 +2585,9 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        if let Some(a) = self.asking.take() {
+            a.stop();
+        }
         self.screen_time();
         self.save();
         audio::stop_listening();

@@ -272,6 +272,10 @@ fn rows(l: &mut List, p: Page) {
                 } else {
                     l.toggle(tr("Join the screen edge"), tr("Without a gap above it"), cfg.bar.pill_join, |c| c.bar.pill_join ^= true);
                 }
+                l.toggle(tr("Wi-Fi and battery in the pill"), tr("It greets you only at the start"), cfg.bar.pill_status, |c| c.bar.pill_status ^= true);
+                if cfg.bar.pill_tells_status() {
+                    l.toggle(tr("A small robot looks in"), tr("Now and then, in the place of the time"), cfg.bar.pill_bot, |c| c.bar.pill_bot ^= true);
+                }
                 l.toggle(tr("Black pill"), tr("With every theme"), cfg.bar.pill_black, |c| c.bar.pill_black ^= true);
                 l.toggle(tr("Glow with the music"), "", cfg.bar.pill_glow, |c| c.bar.pill_glow ^= true);
                 l.toggle(tr("Gliding light"), tr("When the pill shows something new"), cfg.bar.pill_sheen, |c| c.bar.pill_sheen ^= true);
@@ -309,6 +313,12 @@ fn rows(l: &mut List, p: Page) {
                     tr("On the bar of each screen"),
                     picks!(cfg.bar.apps_on, bar.apps_on; tr("All") => AppsOn::Everywhere, tr("All on main") => AppsOn::MainAndOwn, tr("Only its own") => AppsOn::Own),
                 );
+            }
+            if cfg.bar.edge == Edge::Bottom {
+                l.toggle(tr("Switches in the corner"), tr("Pull them down from the upper right corner of the screen"), cfg.bar.drawer, |c| c.bar.drawer ^= true);
+                if cfg.bar.drawer && cfg.bar.pill_tells_status() && cfg.home.pages {
+                    l.toggle(tr("No sound and tray icons on the bar"), tr("They are with the switches in the corner"), cfg.bar.quiet_corner, |c| c.bar.quiet_corner ^= true);
+                }
             }
             l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
             l.pick(
@@ -353,6 +363,9 @@ fn rows(l: &mut List, p: Page) {
                 let color = l.ui.c.text;
                 l.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
             }
+            if cfg.bar.pill_apart() {
+                l.toggle(tr("Dock"), tr("Large icons in the middle, the rest in the corners"), cfg.bar.dock, |c| c.bar.dock ^= true);
+            }
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
@@ -362,6 +375,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Home => {
             l.section(tr("What the pill opens"));
+            l.toggle(tr("Wide, with pages"), tr("Turn them with the wheel, the arrows or the dots"), cfg.home.pages, |c| c.home.pages ^= true);
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
@@ -450,6 +464,9 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
         }
         Page::Ai => {
+            if cfg.home.pages {
+                l.toggle(tr("Ask Claude in the pill"), tr("Through Claude Code, with the limits of your plan"), cfg.ai.ask, |c| c.ai.ask ^= true);
+            }
             l.section(tr("Where the numbers come from"));
             match st.found.t3 {
                 Some(n) => {

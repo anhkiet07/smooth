@@ -46,6 +46,21 @@ pub enum Grab {
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
+    /// The drawer, pulled by the pointer.
+    Drawer(Pull),
+}
+
+/// How the drawer is being pulled.
+#[derive(Clone, Copy)]
+pub struct Pull {
+    /// Its lower edge is so far below the pointer.
+    below: f32,
+    /// Where the pointer was pressed, and whether the drawer was out by then.
+    from: f32,
+    was_out: bool,
+    /// The pointer a moment ago, and how fast it goes.
+    last: (f32, Instant),
+    speed: f32,
 }
 
 /// Pointer travel that turns a click into a drag.
@@ -57,6 +72,8 @@ const MONTH_DRAG: f32 = 5.0;
 const GLIDE: f32 = 0.26;
 /// A click on a preview may be a hurried one.
 const WINDOW_DRAG: f32 = 14.0;
+/// How long after a page the wheel rests.
+const LEAF: Duration = Duration::from_millis(280);
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 92.0;
 
@@ -72,6 +89,7 @@ impl App {
                 // Automatic checks only pretend to have a pointer, so Windows says it is not here.
                 if matches!(self.grab, Grab::None) && !self.run.hands_off {
                     if let Some(n) = self.index(h) {
+                        self.screens[n].warm(&self.st, self.motion, false);
                         self.point(n, None);
                     }
                 }
@@ -118,8 +136,19 @@ impl App {
         }
         self.at_the_edge(n);
         let (x, y) = self.screens[n].desktop_point(sx, sy);
+        if let Grab::Drawer(p) = &mut self.grab {
+            let (dy, dt) = (y - p.last.0, p.last.1.elapsed().as_secs_f32());
+            if dt > 0.004 {
+                p.speed = p.speed * 0.4 + dy / dt * 0.6;
+                p.last = (y, Instant::now());
+            }
+            let low = y + p.below;
+            return self.pull_drawer(n, low);
+        }
         match &self.grab {
             Grab::None => {
+                let on = self.screens[n].on_handle(&self.st, sx, sy);
+                self.screens[n].warm(&self.st, self.motion, on);
                 self.point(n, Some((x, y)));
                 self.point_clip();
             }
@@ -178,8 +207,9 @@ impl App {
             }
             Grab::Slide(s, r, thick) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
-                self.slide(&s, r, thick, x);
+                self.slide(&s, r, thick, (x, y));
             }
+            Grab::Drawer(_) => {}
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
                 self.place_caret(n, slot, f, x, true);
@@ -434,7 +464,20 @@ impl App {
             // The menu was in the way of whatever is under it: this click only closed it.
             return;
         }
+        if hit.is_none() && button == Button::Left && self.screens[n].on_handle(&self.st, sx, sy) {
+            self.close(false);
+            self.screens[n].warm(&self.st, self.motion, false);
+            win::capture(Some(h));
+            // A little of it is out at once, to show what is being pulled.
+            return self.grab_drawer(n, y, 14.0, false);
+        }
         let Some((slot, place)) = hit else { return };
+        let out = self.screens[n].surface(slot).filter(|s| matches!(s.what, What::Drawer(_))).map(|s| s.rect.bottom());
+        if let (Some(low), true) = (out, button == Button::Left && place.is_none_or(|p| self.screens[n].spot(slot, p).is_some_and(|s| matches!(s.0.act, Act::Grip)))) {
+            self.set_field(None);
+            win::capture(Some(h));
+            return self.grab_drawer(n, y, low - y, true);
+        }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             if button == Button::Left && self.on_month(n, slot, x, y) {
                 win::capture(Some(h));
@@ -454,7 +497,7 @@ impl App {
             self.resume_tray_input(h);
         }
         // Using a panel that opened by itself makes it stay, and gives it the keyboard.
-        if self.soft && button == Button::Left && matches!(spot.act, Act::Field(_)) {
+        if self.soft && button == Button::Left && matches!(spot.act, Act::Field(_) | Act::Leaf(Leaf::Claude)) {
             self.keep_open(h);
         }
         // Back from another window to one of ours that stayed open.
@@ -465,7 +508,7 @@ impl App {
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
-                self.slide(s, r, thick, x);
+                self.slide(s, r, thick, (x, y));
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
@@ -481,6 +524,38 @@ impl App {
                 Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
             }
         };
+    }
+    fn grab_drawer(&mut self, n: usize, y: f32, below: f32, was_out: bool) {
+        self.grab = Grab::Drawer(Pull { below, from: y, was_out, last: (y, Instant::now()), speed: 0.0 });
+        self.shown.drawer = Some(y + below);
+        if !was_out {
+            let monitor = self.screens[n].m.id;
+            self.open(What::Drawer(Quick::Main), Some(monitor), None);
+        }
+    }
+    fn pull_drawer(&mut self, n: usize, low: f32) {
+        self.shown.drawer = Some(low);
+        // Otherwise it is about to be put in its place anyway.
+        if self.dirty == 0 {
+            self.screens[n].pull(&self.st, self.motion, low);
+        }
+    }
+    /// The drawer is let go: it goes on to its place, or back.
+    fn drop_drawer(&mut self, p: Pull, y: Option<f32>) {
+        self.shown.drawer = None;
+        self.dirty |= topic::VIEW;
+        let Some(y) = y else { return };
+        let still = p.last.1.elapsed() > Duration::from_millis(90);
+        let h = self.screens.iter().find_map(|s| s.surface(Slot::Pop)).map_or(0.0, |s| s.rect.h);
+        let out = if (y - p.from).abs() < 4.0 {
+            // Only a click. On an empty place it means nothing, on what it is held by it puts the drawer away.
+            !p.was_out || p.below > crate::views::drawer::GRIP
+        } else {
+            smooth_core::layout::stays_out(y + p.below, h, if still { 0.0 } else { p.speed })
+        };
+        if !out {
+            self.close(true);
+        }
     }
     /// What was pressed gives way and lights up at that point; `None` when it is let go.
     fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
@@ -565,6 +640,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => self.drop_window(),
+            Grab::Drawer(p) => self.drop_drawer(p, Some(y)),
             Grab::Month(_) => self.settle_month(),
             _ => {}
         }
@@ -599,6 +675,7 @@ impl App {
             }
             Grab::Month(_) => self.settle_month(),
             Grab::Text(..) => {}
+            Grab::Drawer(p) => self.drop_drawer(p, None),
         }
     }
 
@@ -648,8 +725,15 @@ impl App {
         self.dirty |= topic::VIEW;
     }
 
-    fn slide(&mut self, s: &Slide, r: Rect, thick: bool, x: f32) {
-        let v = if thick { (x - r.x - r.h / 2.0) / (r.w - r.h) } else { (x - r.x) / r.w };
+    fn slide(&mut self, s: &Slide, r: Rect, thick: bool, (x, y): (f32, f32)) {
+        // One that stands up fills from below.
+        let v = if r.h > r.w {
+            (r.bottom() - y) / r.h
+        } else if thick {
+            (x - r.x - r.h / 2.0) / (r.w - r.h)
+        } else {
+            (x - r.x) / r.w
+        };
         self.slide_to(s, v.clamp(0.0, 1.0));
     }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
@@ -764,6 +848,16 @@ impl App {
             }
             return;
         }
+        if self.on_leaves(n, slot, x, y) {
+            self.turned += delta;
+            // A swipe goes on for a while after the fingers have left; it still turns one page.
+            if self.leafed.elapsed() < LEAF {
+                self.turned = 0;
+            } else if self.turned.abs() >= 120 {
+                self.leaf(-self.turned.signum());
+            }
+            return;
+        }
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let what = s.what.clone();
             s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
@@ -771,6 +865,16 @@ impl App {
         self.hover = None;
         self.point(n, Some((x, y)));
         self.point_clip();
+    }
+    /// Whether the pages of the pill's panel are there, and no list that scrolls.
+    fn on_leaves(&self, n: usize, slot: Slot, x: f32, y: f32) -> bool {
+        let list = |s: &crate::surface::Surface| s.page.out.body.is_some_and(|b| b.1 > b.0.h && b.0.contains(x - s.rect.x, y - s.rect.y));
+        self.st.cfg.home.pages && self.screens[n].surface(slot).is_some_and(|s| s.what == What::Home && !list(s))
+    }
+    fn leaf(&mut self, by: i32) {
+        (self.turned, self.leafed) = (0, Instant::now());
+        let to = crate::views::island::beside(&self.st, by);
+        self.act(Act::Leaf(to), self.keyboard());
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
@@ -793,6 +897,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Home if self.st.cfg.home.pages && crate::views::island::leaf(&self.st) == Leaf::Claude => Some(Field::Ask),
             _ => None,
         }
     }
@@ -998,12 +1103,15 @@ impl App {
             if self.edit_key(f, k, ctrl, shift) {
                 self.edited(f);
             }
-            if !matches!(k, VK_UP | VK_DOWN) {
+            // With nothing written, left and right are for the pages.
+            let turns = f == Field::Ask && matches!(k, VK_LEFT | VK_RIGHT) && self.st.draft(f).is_empty();
+            if !turns && !matches!(k, VK_UP | VK_DOWN) {
                 return;
             }
         }
         match k {
             VK_LEFT | VK_RIGHT if self.nudge(if k == VK_LEFT { -0.05 } else { 0.05 }) => {}
+            VK_LEFT | VK_RIGHT if self.focus.is_none() && !menu && self.st.cfg.home.pages && self.panel() == Some(&What::Home) => self.leaf(if k == VK_LEFT { -1 } else { 1 }),
             VK_LEFT => self.go(-1.0, 0.0),
             VK_RIGHT => self.go(1.0, 0.0),
             VK_UP => self.go(0.0, -1.0),
@@ -1132,7 +1240,7 @@ impl App {
         if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
             self.hover = None;
         }
-        if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
+        if std::mem::take(&mut self.focus_tray) && self.tray_in_panel() && self.shown.menu.is_none() {
             if let Some((n, slot)) = self.front() {
                 let p = self.screens[n].surface(slot).and_then(|s| first_tray(s.page.order().into_iter().filter_map(|p| Some((p, &s.page.spot(p)?.act)))));
                 if let Some(p) = p {
@@ -1172,6 +1280,7 @@ impl App {
     pub fn key(&mut self, k: keys::Key) {
         use keys::Key;
         let toggle = |a: &mut App, w: What, any: bool| {
+            let w = a.st.placed(w);
             let here = a.here();
             let open = a.shown.panel.as_ref().filter(|_| !a.soft).map(|p| (&p.what, p.monitor));
             match answer(open, &w, here, any) {
@@ -1193,7 +1302,7 @@ impl App {
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
             Key::Notifications => {
-                if self.panel() == Some(&What::Home) && self.st.tab != Tab::Notes {
+                if self.panel() == Some(&What::Home) && if self.st.cfg.home.pages { self.st.leaf != Leaf::Notes } else { self.st.tab != Tab::Notes } {
                     self.set_field(None);
                     self.st.tab = Tab::Notes;
                     self.open(What::Home, Some(self.here()), None);
@@ -1201,6 +1310,8 @@ impl App {
                     self.st.tab = Tab::Notes;
                     toggle(self, What::Home, false);
                 }
+                self.st.leaf = Leaf::Notes;
+                self.dirty |= topic::VIEW;
             }
             Key::Tray => {
                 self.open(What::Quick(Quick::Main), Some(self.here()), None);

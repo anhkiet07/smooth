@@ -6,7 +6,6 @@ use crate::state::*;
 use crate::surface::{Place, Poke};
 use crate::ui::Role;
 use crate::uia::Ask;
-use crate::views::home::WEEK;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
 use smooth_core::config::{Bar, Island, PillOpens, PillZone};
@@ -39,8 +38,13 @@ pub enum Grab {
     /// The slider and its box, and whether it is one of the thick ones.
     Slide(Slide, Rect, bool),
     Text(Field, Slot),
+    /// The lower edge of a page: where it was pressed, how tall the page was, and the spot itself.
+    Stretch(f32, f32, bool),
+    /// A box around things of the stash: where in the list it begins, what was chosen before, and whether it has been
+    /// drawn yet.
+    Sweep((f32, f32), Vec<u64>, bool),
     /// The weeks of a month, and where the pointer would be if they were in their place.
-    Month(f32),
+    Month(f32, f32),
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
@@ -67,6 +71,8 @@ pub struct Pull {
 const APP_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
 const TAKE_DRAG: f32 = 6.0;
+const SWEEP_DRAG: f32 = 4.0;
+const STRETCH_DRAG: f32 = 4.0;
 const MONTH_DRAG: f32 = 5.0;
 /// How long a month takes to its place.
 const GLIDE: f32 = 0.26;
@@ -74,6 +80,8 @@ const GLIDE: f32 = 0.26;
 const WINDOW_DRAG: f32 = 14.0;
 /// How long after a page the wheel rests.
 const LEAF: Duration = Duration::from_millis(280);
+/// How long after its last step a touchpad is still one.
+const FINE: Duration = Duration::from_millis(400);
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 92.0;
 
@@ -99,6 +107,7 @@ impl App {
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
+            Ev::Swipe(h, d, x, y) => self.swiped(h, d, x, y),
             Ev::Key(k) => self.key_down(k),
             Ev::Char(c) => self.typed(c),
             Ev::Ime(ime) => self.ime(ime),
@@ -154,13 +163,33 @@ impl App {
             }
             Grab::Press { slot, place, x: px, y: py, take: Some(id), button: Button::Left, .. } => {
                 if (x - px).hypot(y - py) > TAKE_DRAG {
-                    let (id, slot, place, scale) = (*id, *slot, *place, self.screens[n].scale);
+                    let (id, slot, place, scale, from) = (*id, *slot, *place, self.screens[n].scale, (*px, *py));
                     self.grab = Grab::None;
                     self.squeeze(n, slot, false);
                     self.feel(n, slot, place, None);
+                    // As in a folder: what is grabbed by its picture comes along, and beside it a box begins.
+                    let lifts = self.st.marks.contains(&id) || self.screens[n].spot(slot, place).is_none_or(|(_, r)| crate::views::island::lifts(r, from.0, from.1));
+                    if self.on_shelf(n, slot) && !lifts {
+                        self.sweep_from(n, from.0, from.1);
+                        return self.sweep(n, x, y);
+                    }
                     self.point(n, None);
                     self.take_out(id, scale);
                 }
+            }
+            Grab::Sweep(..) => self.sweep(n, x, y),
+            Grab::Stretch(from, tall, pulled) => {
+                let (from, tall, pulled) = (*from, *tall, *pulled);
+                if !pulled && (y - from).abs() < STRETCH_DRAG {
+                    return;
+                }
+                // A panel at the lower edge of the screen grows upwards.
+                let up = self.screens[n].surface(Slot::Bar(Island::Pill)).is_some_and(|s| s.rect.cy() > self.screens[n].ctx.h / 2.0);
+                let most = (self.screens[n].ctx.h - 24.0).max(smooth_core::config::Ai::HEIGHT_MIN);
+                let by = if up { from - y } else { y - from };
+                self.st.stretch = Some((tall + by).clamp(smooth_core::config::Ai::HEIGHT_MIN, most).round());
+                self.grab = Grab::Stretch(from, tall, true);
+                self.dirty |= topic::VIEW;
             }
             Grab::Press { slot, place, x: px, y: py, drag, button, .. } => {
                 let far = (x - px).hypot(y - py);
@@ -168,9 +197,9 @@ impl App {
                     return;
                 }
                 let (at, held, from) = (*slot, *place, *py);
-                if (y - from).abs() > MONTH_DRAG && self.on_month(n, at, *px, from) {
+                if let Some(week) = self.on_month(n, at, *px, from).filter(|_| (y - from).abs() > MONTH_DRAG) {
                     self.feel(n, at, held, None);
-                    return self.pull(from - self.st.pull * WEEK, y);
+                    return self.pull(from - self.st.pull * week, week, y);
                 }
                 match (slot, drag.clone()) {
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
@@ -219,7 +248,7 @@ impl App {
                 let i = *i;
                 self.drag_island(n, i, x);
             }
-            Grab::Month(from) => self.pull(*from, y),
+            Grab::Month(from, week) => self.pull(*from, *week, y),
             Grab::Window => {}
         }
     }
@@ -301,7 +330,11 @@ impl App {
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
-        win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
+        win::cursor(match &spot {
+            Some(s) if s.role == Role::Field => win::Cursor::Text,
+            Some(s) if matches!(s.act, Act::Stretch) => win::Cursor::Height,
+            _ => win::Cursor::Arrow,
+        });
         // Pointing chooses in the switcher only after the cursor has moved.
         if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
             if self.switch_cursor.is_none() {
@@ -349,7 +382,7 @@ impl App {
             if over && self.hover.is_none() {
                 self.point(n, Some((px, py)));
             } else if !over && !self.waiting(Tick::Unhover) {
-                self.after(Tick::Unhover, self.st.cfg.bar.pill_wait.times().1);
+                self.leaves(self.st.cfg.bar.pill_wait.times().1);
             }
             return 100;
         }
@@ -399,8 +432,8 @@ impl App {
                 }
                 // A menu belongs to what it was opened on.
                 _ if over_it || self.shown.menu.is_some() => self.cancel(Tick::Unhover),
-                (_, Some(What::Home)) if self.st.cfg.bar.opens() == PillOpens::Hover => self.after(Tick::Unhover, self.st.cfg.bar.pill_wait.times().1),
-                _ => self.after(Tick::Unhover, 260),
+                (_, Some(What::Home)) if self.st.cfg.bar.opens() == PillOpens::Hover => self.leaves(self.st.cfg.bar.pill_wait.times().1),
+                _ => self.leaves(260),
             }
             if windows.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
                 self.after(Tick::Tip, rest);
@@ -439,7 +472,8 @@ impl App {
             return self.open_soft(What::Shot, mon, r);
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
-            if self.soft {
+            // What a panel says about its own parts does not end it, and the one of the pill sees to that itself.
+            if self.soft && slot != Slot::Pop && self.panel() != Some(&What::Home) {
                 self.close(false);
             }
             self.shown.tip = Some(Panel { what: What::Tip(t), monitor: mon, from: r });
@@ -472,6 +506,7 @@ impl App {
             return self.grab_drawer(n, y, 14.0, false);
         }
         let Some((slot, place)) = hit else { return };
+        self.uses(n, slot);
         let out = self.screens[n].surface(slot).filter(|s| matches!(s.what, What::Drawer(_))).map(|s| s.rect.bottom());
         if let (Some(low), true) = (out, button == Button::Left && place.is_none_or(|p| self.screens[n].spot(slot, p).is_some_and(|s| matches!(s.0.act, Act::Grip)))) {
             self.set_field(None);
@@ -479,9 +514,14 @@ impl App {
             return self.grab_drawer(n, y, low - y, true);
         }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
-            if button == Button::Left && self.on_month(n, slot, x, y) {
+            if let Some(week) = self.on_month(n, slot, x, y).filter(|_| button == Button::Left) {
                 win::capture(Some(h));
-                return self.pull(y - self.st.pull * WEEK, y);
+                return self.pull(y - self.st.pull * week, week, y);
+            }
+            if button == Button::Left && self.on_shelf(n, slot) {
+                self.set_field(self.home_field());
+                win::capture(Some(h));
+                return self.sweep_from(n, x, y);
             }
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
@@ -511,6 +551,7 @@ impl App {
                 self.slide(s, r, thick, (x, y));
                 Grab::Slide(s.clone(), r, thick)
             }
+            (Act::Stretch, Button::Left) => Grab::Stretch(y, self.screens[n].surface(slot).map_or(0.0, |s| s.rect.h), false),
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
                 self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
@@ -602,7 +643,14 @@ impl App {
                 }
                 let at = At { monitor, slot, from, x, y };
                 match button {
-                    Button::Left => self.act(spot.act, at),
+                    Button::Left => {
+                        let several = util::down(VK_CONTROL) || util::down(VK_SHIFT);
+                        let there = self.on_shelf(n, slot);
+                        match spot.take.filter(|_| there && several && !self.run.hands_off) {
+                            Some(id) => self.act(Act::Mark(id), at),
+                            None => self.act(spot.act, at),
+                        }
+                    }
                     Button::Right => {
                         // The menu is about this one, so the card next to the results should be too.
                         if let Act::Result(i) = spot.act {
@@ -634,6 +682,9 @@ impl App {
                 self.feel(n, slot, place, None);
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::Sweep(_, _, drawn) => self.swept(drawn),
+            Grab::Stretch(_, _, true) => self.stretched(),
+            Grab::Stretch(..) => self.act(Act::Stretch, At { monitor, slot: Slot::Bar(Island::Pill), from: rect(x, y, 0.0, 0.0), x, y }),
             Grab::App(id, _) => self.drop_app(n, &id),
             Grab::Island(..) => {
                 self.shown.held = None;
@@ -641,7 +692,7 @@ impl App {
             }
             Grab::Window => self.drop_window(),
             Grab::Drawer(p) => self.drop_drawer(p, Some(y)),
-            Grab::Month(_) => self.settle_month(),
+            Grab::Month(..) => self.settle_month(),
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
@@ -660,6 +711,8 @@ impl App {
                 }
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::Sweep(..) => self.swept(true),
+            Grab::Stretch(..) => self.stretched(),
             Grab::App(id, win) => {
                 if let Some(n) = self.index(win) {
                     self.drop_app(n, &id);
@@ -673,25 +726,106 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
-            Grab::Month(_) => self.settle_month(),
+            Grab::Month(..) => self.settle_month(),
             Grab::Text(..) => {}
             Grab::Drawer(p) => self.drop_drawer(p, None),
         }
     }
 
+    /// The page keeps the height it was pulled to.
+    fn stretched(&mut self) {
+        if let Some(h) = self.st.stretch.take() {
+            self.set(|c| c.ai.height = h);
+            self.dirty |= topic::VIEW;
+        }
+    }
+
+    // Choosing several things of the stash.
+
+    /// Whether this is the page with the stash on it, and there is something.
+    fn on_shelf(&self, n: usize, slot: Slot) -> bool {
+        let home = self.screens[n].surface(slot).is_some_and(|s| s.what == What::Home);
+        home && self.st.cfg.home.pages && !self.st.stash.items.is_empty() && crate::views::island::leaf(&self.st) == Leaf::Stash
+    }
+    /// A point of the screen in the list, no further out than what is seen of it. Also how far beyond that it was.
+    fn in_shelf(&self, n: usize, x: f32, y: f32) -> Option<((f32, f32), f32)> {
+        let s = self.screens[n].surface(Slot::Bar(Island::Pill)).filter(|s| s.what == What::Home)?;
+        let (a, scroll) = s.page.scrolled()?;
+        let (x, y) = (x - s.rect.x - a.x, y - s.rect.y - a.y);
+        let inside = y.clamp(0.0, a.h);
+        Some(((x.clamp(0.0, a.w), inside + scroll), y - inside))
+    }
+    fn sweep_from(&mut self, n: usize, x: f32, y: f32) {
+        let Some((from, _)) = self.in_shelf(n, x, y) else { return };
+        // With one of these keys it adds to what is chosen already.
+        let more = !self.run.hands_off && (util::down(VK_CONTROL) || util::down(VK_SHIFT));
+        let keep = if more { self.st.marked() } else { vec![] };
+        self.point(n, None);
+        self.grab = Grab::Sweep(from, keep, false);
+    }
+    fn sweep(&mut self, n: usize, x: f32, y: f32) {
+        let Some((to, beyond)) = self.in_shelf(n, x, y) else { return };
+        let cells = self.screens[n].surface(Slot::Bar(Island::Pill)).map(|s| s.page.takes()).unwrap_or_default();
+        let Grab::Sweep(from, keep, drawn) = &mut self.grab else { return };
+        if !*drawn && (to.0 - from.0).hypot(to.1 - from.1) < SWEEP_DRAG {
+            return;
+        }
+        *drawn = true;
+        // Only what can be seen of a thing counts, not the room around it.
+        let cells: Vec<(u64, Rect)> = cells.into_iter().map(|(id, r)| (id, r.inset(12.0, 8.0))).collect();
+        let (r, hit) = smooth_core::layout::swept(&cells, *from, to);
+        let mut marks = keep.clone();
+        marks.extend(hit.into_iter().filter(|id| !keep.contains(id)));
+        self.st.sweeping = true;
+        if marks != self.st.marks {
+            self.st.marks = marks;
+            self.dirty |= topic::VIEW;
+        }
+        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Pill), |cx, s| s.page.sweep(cx, Some(r)));
+        if beyond != 0.0 {
+            self.after(Tick::Sweep, 16);
+        }
+    }
+    /// The pointer is held above or below the list, so that goes on in that direction.
+    pub fn sweep_on(&mut self) {
+        let Some(n) = self.shown.panel.as_ref().and_then(|p| self.screens.iter().position(|s| s.m.id == p.monitor)) else { return };
+        let (x, y) = self.screens[n].desktop_point(self.last.0, self.last.1);
+        let Some((_, beyond)) = self.in_shelf(n, x, y).filter(|_| matches!(self.grab, Grab::Sweep(..))) else { return };
+        let by = (beyond * 0.25).clamp(-16.0, 16.0);
+        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Pill), |cx, s| {
+            let what = s.what.clone();
+            s.page.scroll(cx, &what, by)
+        });
+        self.sweep(n, x, y);
+    }
+    /// The button is up again. A click beside everything chooses nothing.
+    fn swept(&mut self, drawn: bool) {
+        self.cancel(Tick::Sweep);
+        if !drawn {
+            return self.unmark();
+        }
+        self.st.sweeping = false;
+        self.dirty |= topic::VIEW;
+        for s in &mut self.screens {
+            let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Pill), |cx, s| s.page.sweep(cx, None));
+        }
+    }
+
     // The month.
 
-    fn on_month(&self, n: usize, slot: Slot, x: f32, y: f32) -> bool {
-        self.screens[n].surface(slot).is_some_and(|s| s.page.out.month.is_some_and(|r| r.contains(x - s.rect.x, y - s.rect.y)))
+    /// How tall a week is in the month under the pointer, if there is one.
+    fn on_month(&self, n: usize, slot: Slot, x: f32, y: f32) -> Option<f32> {
+        let s = self.screens[n].surface(slot)?;
+        s.page.out.month.filter(|r| r.contains(x - s.rect.x, y - s.rect.y)).map(|r| r.h / month::WEEKS as f32)
     }
     /// The weeks go with the pointer.
-    fn pull(&mut self, from: f32, y: f32) {
-        self.grab = Grab::Month(from);
-        (self.st.pull, self.st.glide) = ((y - from) / WEEK, None);
+    fn pull(&mut self, from: f32, week: f32, y: f32) {
+        self.grab = Grab::Month(from, week);
+        (self.st.pull, self.st.glide) = ((y - from) / week, None);
         self.dirty |= topic::VIEW;
     }
     /// They have been let go of: the month that is seen most takes its place.
-    fn settle_month(&mut self) {
+    pub fn settle_month(&mut self) {
         let (day, left) = month::land(self.st.day, self.st.cfg.general.week_starts_monday, self.st.pull);
         self.st.day = day;
         self.glide_from(left);
@@ -699,7 +833,7 @@ impl App {
     /// Another day; if it is in another month, the weeks move there.
     pub fn turn_to(&mut self, day: Date) {
         let st = &self.st;
-        let other = st.month && (day.y, day.m) != (st.day.y, st.day.m);
+        let other = (st.month || st.cfg.home.pages) && (day.y, day.m) != (st.day.y, st.day.m);
         // From far away the last weeks of the journey are enough.
         let left = if other { month::turn(st.day, day, st.cfg.general.week_starts_monday, st.pull).clamp(-8.0, 8.0) } else { st.pull };
         self.st.day = day;
@@ -839,7 +973,29 @@ impl App {
             }
             return;
         }
-        if self.on_month(n, slot, x, y) {
+        self.uses(n, slot);
+        // A touchpad scrolls in small steps and never quite in notches.
+        let now = Instant::now();
+        if delta % 120 != 0 {
+            self.fine = Some(now);
+        }
+        let fine = self.fine.is_some_and(|t| now - t < FINE);
+        if fine {
+            self.fine = Some(now);
+        }
+        // Fingers that go sideways also go up and down a little.
+        if self.swipe.feed(0.0, delta as f32, now).is_some() || self.swipe.sideways(now) {
+            return;
+        }
+        if let Some(week) = self.on_month(n, slot, x, y) {
+            if fine {
+                self.st.pull += delta as f32 / 120.0 * NOTCH / week;
+                self.st.glide = None;
+                self.cancel(Tick::Glide);
+                self.later(Tick::Settle, 130);
+                self.dirty |= topic::VIEW;
+                return;
+            }
             self.turned += delta;
             let steps = self.turned / 120;
             if steps != 0 {
@@ -848,7 +1004,7 @@ impl App {
             }
             return;
         }
-        if self.on_leaves(n, slot, x, y) {
+        if !fine && self.on_leaves(n, slot, x, y) {
             self.turned += delta;
             // A swipe goes on for a while after the fingers have left; it still turns one page.
             if self.leafed.elapsed() < LEAF {
@@ -866,6 +1022,19 @@ impl App {
         self.point(n, Some((x, y)));
         self.point_clip();
     }
+    /// Two fingers sideways turn the pages of the pill's panel, one with each swipe.
+    fn swiped(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
+        let Some(n) = self.index(h) else { return };
+        let (x, y) = self.screens[n].desktop_point(sx, sy);
+        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        if !self.st.cfg.home.pages || self.screens[n].surface(slot).is_none_or(|s| s.what != What::Home) {
+            return;
+        }
+        self.uses(n, slot);
+        if let Some(by) = self.swipe.feed(delta as f32, 0.0, Instant::now()) {
+            self.leaf(by);
+        }
+    }
     /// Whether the pages of the pill's panel are there, and no list that scrolls.
     fn on_leaves(&self, n: usize, slot: Slot, x: f32, y: f32) -> bool {
         let list = |s: &crate::surface::Surface| s.page.out.body.is_some_and(|b| b.1 > b.0.h && b.0.contains(x - s.rect.x, y - s.rect.y));
@@ -875,6 +1044,8 @@ impl App {
         (self.turned, self.leafed) = (0, Instant::now());
         let to = crate::views::island::beside(&self.st, by);
         self.act(Act::Leaf(to), self.keyboard());
+        // Going round, the first page comes after the last.
+        self.st.side = by;
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
@@ -1478,6 +1649,54 @@ impl App {
         }
     }
 
+    /// Something was done at this place. If that is the panel of the pill, it is in use.
+    fn uses(&mut self, n: usize, slot: Slot) {
+        self.in_use |= self.soft && self.screens[n].surface(slot).is_some_and(|s| s.what == What::Home);
+    }
+    /// The pointer is not on the panel it opened: see in `ms` whether that is to close.
+    pub fn leaves(&mut self, ms: u64) {
+        if !self.waiting(Tick::Unhover) {
+            self.left = Instant::now();
+        }
+        self.after(Tick::Unhover, ms);
+    }
+    /// The pointer has been away from the panel it opened for a while.
+    pub fn unhover(&mut self) {
+        use smooth_core::layout::{closes, Left};
+        // How far outside still counts as a slip.
+        const SLIP: f32 = 20.0;
+        const AGAIN: u64 = 100;
+        if !matches!(self.grab, Grab::None) {
+            // Pulling something in it, wherever the pointer is by now.
+            self.left = Instant::now();
+            return self.after(Tick::Unhover, AGAIN);
+        }
+        let (sx, sy) = self.pointer();
+        let monitor = self.shown.panel.as_ref().filter(|p| p.what == What::Home).map(|p| p.monitor);
+        let at = self.screens.iter().position(|s| Some(s.m.id) == monitor).and_then(|n| {
+            let (x, y) = self.screens[n].desktop_point(sx, sy);
+            let r = self.screens[n].surface(Slot::Bar(Island::Pill))?.rect;
+            Some((n, x, y, r))
+        });
+        if let Some((n, x, y, _)) = at.filter(|(_, x, y, r)| r.contains(*x, *y)) {
+            // It grew under the pointer, or something was dropped here.
+            self.point(n, Some((x, y)));
+            if matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _))) {
+                return self.cancel(Tick::Unhover);
+            }
+        }
+        let near = at.is_some_and(|(_, x, y, r)| r.inset(-SLIP, -SLIP).contains(x, y));
+        if near {
+            self.left = Instant::now();
+        }
+        let left = Left { gone: self.left.elapsed().as_millis() as u64, used: self.in_use, near, pressed: !self.run.hands_off && util::mouse_down() };
+        if closes(left) {
+            self.close(false);
+        } else {
+            self.after(Tick::Unhover, AGAIN);
+        }
+    }
+
     /// Put a panel that opened by itself under the user's control.
     fn keep_open(&mut self, h: isize) {
         self.soft = false;
@@ -1502,24 +1721,42 @@ impl App {
                 let (x, y) = self.screens[n].desktop_point(sx, sy);
                 let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
                 if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
-                    (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
+                    self.st.making.there = self.st.converts() && crate::jobs::has_filee();
+                    (self.st.tab, self.st.leaf, self.st.day) = (Tab::Stash, Leaf::Stash, self.st.today());
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
                         self.open_soft(What::Home, m, r);
                     }
                 }
+                self.hold_over(at);
                 self.cancel(Tick::Unhover);
             }
-            None => self.after(Tick::Unhover, 350),
+            None => {
+                self.hold_over(None);
+                self.aimed();
+                self.leaves(350);
+            }
         }
     }
     pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
         use smooth_core::stash::StashKind;
+        let kind = self.aimed();
+        let over = self.hold_over(None);
+        self.in_use = true;
         if !files.is_empty() {
             self.keep(StashKind::Files(files));
+            if over == Some(crate::clips::Over::Convert) {
+                self.put_forward(self.st.stash.items.first().map(|i| i.id).into_iter().collect());
+                if let Some(k) = kind {
+                    self.convert(k);
+                }
+                // Time to choose what they should become.
+                return self.leaves(6000);
+            }
         } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
             self.keep(StashKind::Text(t));
+            self.st.leaf = Leaf::Stash;
         }
-        self.after(Tick::Unhover, 1200);
+        self.leaves(1200);
     }
     /// Asked for by a screen reader.
     pub fn asked(&mut self, h: isize, id: usize, what: Ask) {

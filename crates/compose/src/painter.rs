@@ -309,6 +309,47 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
         }
     }
+    /// A piece of a donut from `from` to `to`, in turns from the top, with soft corners. `gap` is left free on all sides.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wedge(&self, x: f32, y: f32, hole: f32, radius: f32, from: f32, to: f32, gap: f32, col: Color) {
+        const SOFT: f32 = 5.0;
+        let (q, p) = (hole + gap + SOFT, radius - gap - SOFT);
+        if p <= q || q <= gap + SOFT {
+            return;
+        }
+        // The same distance from the neighbours at the hole as outside.
+        let turn = |r: f32| ((gap + SOFT) / r).min(1.0).asin() / std::f32::consts::TAU;
+        let at = |r: f32, t: f32| {
+            let (s, c) = (t * std::f32::consts::TAU).sin_cos();
+            v2(x + r * s, y - r * c)
+        };
+        let ((a, b), (c, d)) = ((from + turn(p), to - turn(p)), (from + turn(q), to - turn(q)));
+        if b <= a || d <= c {
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            let arc = |r: f32, to: f32, len: f32, way: D2D1_SWEEP_DIRECTION| {
+                s.AddArc(&D2D1_ARC_SEGMENT {
+                    point: at(r, to),
+                    size: D2D_SIZE_F { width: r, height: r },
+                    rotationAngle: 0.0,
+                    sweepDirection: way,
+                    arcSize: if len > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                })
+            };
+            s.BeginFigure(at(p, a), D2D1_FIGURE_BEGIN_FILLED);
+            arc(p, b, b - a, D2D1_SWEEP_DIRECTION_CLOCKWISE);
+            s.AddLine(at(q, d));
+            arc(q, c, d - c, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE);
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe {
+                self.dc.FillGeometry(&g, &b, None);
+                self.dc.DrawGeometry(&g, &b, SOFT * 2.0, &self.gfx.shared.round);
+            }
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn ring(&self, x: f32, y: f32, radius: f32, width: f32, value: f32, col: Color, track: Color) {
         self.arc(x, y, radius, width, 0.0, 1.0, track);

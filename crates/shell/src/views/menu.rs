@@ -171,6 +171,15 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
+            let all = st.together(*id);
+            if all.len() > 1 {
+                let mut v = vec![i(g::COPY, tr("Copy"), Act::StashCopy(*id))];
+                if st.converts() && st.only_files(&all).is_some() {
+                    v.push(i(g::REFRESH, tr("Convert…"), Act::ConvertPick(*id)));
+                }
+                v.extend([None, bad(g::DELETE, tr("Delete"), Act::StashDelete(*id))]);
+                return v;
+            }
             let mut v = vec![
                 i(g::PASTE, tr("Paste"), Act::Paste(*id)),
                 i(g::COPY, tr("Copy"), Act::StashCopy(*id)),
@@ -189,6 +198,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                     v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
                 }
                 _ => {}
+            }
+            if st.converts() && matches!(x.kind, StashKind::Files(_) | StashKind::Image(_)) {
+                v.push(i(g::REFRESH, tr("Convert…"), Act::ConvertPick(*id)));
             }
             if v.last().is_some_and(|l| l.is_some()) {
                 v.push(None);

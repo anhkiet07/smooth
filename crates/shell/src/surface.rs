@@ -67,6 +67,8 @@ struct Body {
     hover: Frame,
     ring: Option<Frame>,
     focus: Option<Frame>,
+    /// The box that is drawn to choose several things, and its outline.
+    sweep: Option<[Frame; 2]>,
     caret: Option<Caret>,
     thumb: SpriteVisual,
     area: Rect,
@@ -94,7 +96,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), pal })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, sweep: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), pal })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -236,6 +238,8 @@ pub enum Poke {
     Hop(f32),
     Dip,
 }
+/// How far a page comes from the side.
+const TURN: f32 = 70.0;
 /// How far a hop goes when something opens, and when it only comes to the front.
 pub const LEAP: f32 = 15.0;
 pub const STEP: f32 = 6.0;
@@ -818,6 +822,31 @@ impl Page {
             None => Ok(()),
         }
     }
+    /// Where the scrolled part is on the page, and how far it has been scrolled.
+    pub fn scrolled(&self) -> Option<(Rect, f32)> {
+        self.body.as_ref().map(|b| (b.area, b.scroll))
+    }
+    /// What can be taken out of the scrolled part, and where that is in it.
+    pub fn takes(&self) -> Vec<(u64, Rect)> {
+        self.body.iter().flat_map(|b| &b.out.spots).filter_map(|s| Some((s.take?, s.r))).collect()
+    }
+    /// Show a box in the scrolled part, or none. Nothing is painted for that.
+    pub fn sweep(&mut self, cx: &Cx, r: Option<Rect>) -> Result<()> {
+        let (k, accent) = (cx.scale, self.pal.accent);
+        let Some(b) = &mut self.body else { return Ok(()) };
+        let Some(r) = r else {
+            return b.sweep.iter().flatten().try_for_each(|f| f.hide(cx.motion.content_in().mul_f32(0.6)));
+        };
+        if b.sweep.is_none() {
+            let make = |line: f32, alpha: f32| Frame::new(cx.gfx, (b.area.w * k, b.total.max(b.area.h) * k), line, accent.alpha(alpha));
+            let both = [make(0.0, 0.18)?, make(k.round().max(1.0), 0.9)?];
+            for f in &both {
+                b.scroller.Children()?.InsertAtTop(&f.visual)?;
+            }
+            b.sweep = Some(both);
+        }
+        b.sweep.iter().flatten().try_for_each(|f| f.go(px(r, k), 6.0 * k, None, Duration::ZERO))
+    }
     /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
     pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
@@ -912,13 +941,25 @@ impl Surface {
             }
             next.paint(cx, &self.glass, what, r, false)?;
             let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
+            // The pages of the pill's panel lie side by side.
+            let turned = !other && *what == What::Home && cx.st.cfg.home.pages;
+            let side = (cx.st.side as f32 * TURN * cx.scale).round();
             if !into.is_zero() {
                 let (ax, ay) = self.glass.anchor();
                 for v in [&next.root, &next.above] {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
                     // It opens up together with the glass.
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
+                    if turned {
+                        go(v, h!("TransformMatrix._41"), Some(side), 0.0, cx.motion.follow(), Duration::ZERO)?;
+                    } else {
+                        zoom(v, Some(0.95), 1.0, into * 3)?;
+                    }
+                }
+                if turned {
+                    for v in [&self.page.root, &self.page.above] {
+                        go(v, h!("TransformMatrix._41"), None, -side, cx.motion.follow(), Duration::ZERO)?;
+                    }
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
@@ -971,6 +1012,17 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_page_can_come_from_the_side() {
+        use windows::Win32::System::WinRT::*;
+        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+        let gfx = smooth_compose::Gfx::new().unwrap();
+        let v = gfx.compositor.CreateContainerVisual().unwrap();
+        // Windows takes a name it does not know for an error.
+        let to = |name| go(&v, name, Some(70.0), 0.0, Some(Spring::new(20.0, 1.0)), Duration::ZERO);
+        assert!(to(h!("TransformMatrix._41")).is_ok() && to(h!("Sideways")).is_err());
+    }
     #[test]
     fn strips_meet_without_sharing_a_pixel() {
         for screen in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {

@@ -192,6 +192,10 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::Leaf(l) => {
+                self.unmark();
+                let all = crate::views::island::leaves(&self.st);
+                let at = |l| all.iter().position(|x| *x == l);
+                self.st.side = if at(l) > at(self.st.leaf) { 1 } else { -1 };
                 self.st.leaf = l;
                 // Pointed at only, the panel has no keyboard.
                 self.set_field((l == Leaf::Claude && !self.soft).then_some(Field::Ask));
@@ -208,6 +212,7 @@ impl App {
                 self.st.ask = Ask { run: self.st.ask.run, plan: self.st.ask.plan.take(), ..Default::default() };
                 self.dirty |= topic::VIEW;
             }
+            Act::Stretch => self.set(|c| c.ai.height = if c.ai.height > 0.0 { 0.0 } else { crate::views::island::LONG }),
             Act::AskCopy(i) => {
                 if self.st.ask.said.get(i).is_some_and(|s| self.copy(&smooth_core::ask::plain(&s.answer))) {
                     self.say(tr("Copied"), "");
@@ -223,11 +228,39 @@ impl App {
                 }
                 self.forget_pictures(vec![]);
             }
-            Act::StashDelete(id) => {
-                let gone = self.st.stash.remove(id);
-                self.forget_pictures(gone);
+            Act::StashDelete(id) => self.throw(id),
+            Act::Convert(kind) => self.convert(kind),
+            Act::ConvertPick(id) => {
+                self.put_forward(self.st.together(id));
+                self.unmark();
+                if self.panel() != Some(&What::Home) {
+                    self.open(What::Home, None, None);
+                }
+                self.st.leaf = Leaf::Stash;
+            }
+            Act::ConvertNew => self.put_forward(vec![]),
+            Act::ConvertStop => {
+                if let Some(a) = self.converting.take() {
+                    a.stop();
+                    // What is already on its way is of no interest any more.
+                    self.st.making.run += 1;
+                    self.st.making.busy = None;
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::Unmark => self.unmark(),
+            Act::Mark(id) => {
+                let all: Vec<u64> = self.st.stash.items.iter().map(|i| i.id).collect();
+                self.st.marks.retain(|m| all.contains(m));
+                smooth_core::stash::mark(&mut self.st.marks, &all, id, !self.run.hands_off && util::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT));
+                self.dirty |= topic::VIEW;
+            }
+            Act::MarkAll => {
+                self.st.marks = crate::views::island::shown(&self.st).map(|i| i.id).collect();
+                self.dirty |= topic::VIEW;
             }
             Act::StashClear => {
+                self.unmark();
                 let gone = self.st.stash.clear();
                 self.forget_pictures(gone);
             }
@@ -262,6 +295,21 @@ impl App {
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::NotesDismiss(p) => {
+                let ids: Vec<u32> = self.st.spans().into_iter().filter(|s| s.0 == p).flat_map(|s| s.1).map(|n| n.id).collect();
+                self.st.notes.retain(|n| !ids.contains(&n.id));
+                self.st.toast.take_if(|t| ids.contains(&t.note.id));
+                self.st.folded.retain(|f| *f != p);
+                self.to.notes(notify::Cmd::Remove(ids));
+                self.dirty |= topic::NOTES;
+            }
+            Act::NotesFold(p) => {
+                match self.st.folded.iter().position(|f| *f == p) {
+                    Some(i) => drop(self.st.folded.remove(i)),
+                    None => self.st.folded.push(p),
+                }
+                self.dirty |= topic::NOTES;
+            }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 self.st.notes.clear();
@@ -528,7 +576,7 @@ impl App {
     }
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
-            self.to.notes(notify::Cmd::Remove(id));
+            self.to.notes(notify::Cmd::Remove(vec![id]));
             self.st.notes.retain(|n| n.id != id);
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {

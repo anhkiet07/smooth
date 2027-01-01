@@ -145,6 +145,10 @@ impl Held {
     pub fn lean(&self, degrees: f32, spring: Option<Spring>) -> Result<()> {
         go(&self.body, h!("RotationAngleInDegrees"), None, degrees, spring, Duration::ZERO)
     }
+    /// Out of the way of what is below it, or as large as before with 1.
+    pub fn shrink(&self, to: f32, spring: Option<Spring>) -> Result<()> {
+        scale(&self.body, None, to, spring, Duration::ZERO)
+    }
     /// It goes into what it was dropped on.
     pub fn leave(&self, spring: Option<Spring>, time: Duration) -> Result<()> {
         scale(&self.body, None, 0.35, spring, Duration::ZERO)?;

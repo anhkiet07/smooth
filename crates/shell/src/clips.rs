@@ -14,6 +14,7 @@ use smooth_compose::Bitmap;
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
+use smooth_core::layout::nearness;
 use smooth_core::rect;
 use smooth_core::stash::{is_shot, Picture, Sort, StashKind};
 use smooth_platform::image::Pixels;
@@ -60,6 +61,15 @@ const SNIPPING: &str = "Microsoft.ScreenSketch_";
 /// How many large pictures stay in memory while the list is open.
 const LARGE: usize = 12;
 
+/// How far beside the panel something still belongs to it while it is dragged.
+const BESIDE: f32 = 24.0;
+/// The places on the page of the stash that take what is dragged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Over {
+    Convert,
+    Bin,
+}
+
 impl App {
     /// Something was copied somewhere.
     pub fn copied(&mut self, c: Copied) {
@@ -96,6 +106,165 @@ impl App {
     fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
         let gone = self.st.stash.push(k, util::now(), p);
         self.forget_pictures(gone);
+    }
+    /// Put something of the stash into the box to convert files in, or nothing.
+    pub fn put_forward(&mut self, ids: Vec<u64>) {
+        let m = &mut self.st.making;
+        if m.busy.is_none() {
+            (m.picked, m.made, m.failed) = (ids, None, None);
+        }
+        self.dirty |= topic::VIEW;
+    }
+    /// Nothing is chosen in the stash any more.
+    pub fn unmark(&mut self) {
+        if !self.st.marks.is_empty() {
+            self.st.marks.clear();
+            self.dirty |= topic::VIEW;
+        }
+    }
+    /// Delete this from the stash, and all that is chosen together with it.
+    pub fn throw(&mut self, id: u64) {
+        let gone = self.st.together(id).into_iter().flat_map(|id| self.st.stash.remove(id)).collect();
+        if self.st.marks.contains(&id) {
+            self.unmark();
+        }
+        self.forget_pictures(gone);
+    }
+    /// Files have arrived in the Downloads folder.
+    pub fn downloaded(&mut self, files: Vec<String>) {
+        let known = |f: &String| self.st.stash.items.iter().any(|i| matches!(&i.kind, StashKind::Files(v) if v.contains(f)));
+        // Filee may have put them there.
+        let new: Vec<String> = files.into_iter().filter(|f| !known(f)).collect();
+        if !self.st.cfg.home.stash || !self.st.cfg.home.downloads || new.is_empty() {
+            return;
+        }
+        self.keep(StashKind::Files(new));
+        let Some(title) = self.st.stash.items.first().map(clips::title) else { return };
+        self.say(&title, tr("Downloaded, and in the stash"));
+        if let Some(t) = &mut self.st.toast {
+            t.to = To::Stash;
+        }
+    }
+    /// Something hangs on the pointer, or not any more. What it was over until now.
+    pub fn hold_over(&mut self, at: Option<(i32, i32)>) -> Option<Over> {
+        let was = match (self.st.making.over, self.st.bin.over) {
+            (true, _) => Some(Over::Convert),
+            (_, true) => Some(Over::Bin),
+            _ => None,
+        };
+        let page = at.and_then(|(x, y)| {
+            let s = self.screen(self.shown.panel.as_ref().filter(|p| p.what == What::Home)?.monitor)?;
+            let (x, y) = s.desktop_point(x, y);
+            let p = s.surface(Slot::Bar(Island::Pill))?;
+            Some((x - p.rect.x, y - p.rect.y, p.rect, p.page.out.drop, p.page.out.bin, p.page.out.donut))
+        });
+        let (mut over, mut aim, mut bin) = (false, None, Bin { near: 0.0, over: false, ..self.st.bin });
+        let mut left = at.is_some();
+        if let Some((x, y, r, takes, throws, donut)) = page {
+            over = self.st.making.busy.is_none() && takes.is_some_and(|r| r.contains(x, y));
+            if let Some((cx, cy)) = donut.filter(|_| over) {
+                aim = smooth_core::convert::piece(self.st.choices(&self.st.making.held).0.len(), x - cx, y - cy, crate::views::island::HOLE);
+            }
+            if let Some(b) = throws {
+                (bin.near, bin.over) = (nearness(x - b.cx(), y - b.cy()), b.contains(x, y));
+            }
+            left = !rect(0.0, 0.0, r.w, r.h).inset(-BESIDE, -BESIDE).contains(x, y);
+        }
+        crate::drop::WANTED.store(over || bin.over, std::sync::atomic::Ordering::Relaxed);
+        if (self.st.making.over, self.st.making.aim, self.st.bin) != (over, aim, bin) {
+            if self.st.making.over != over {
+                let small = over && !self.st.making.held.is_empty();
+                self.screens.iter().for_each(|s| s.shrink(self.motion, small));
+            }
+            (self.st.making.over, self.st.making.aim, self.st.bin) = (over, aim, bin);
+            self.dirty |= topic::VIEW;
+            self.after(Tick::Donut, 0);
+        }
+        if left && self.st.bin.held {
+            // On its way to another program, usually the one the user came from.
+            self.st.bin.held = false;
+            self.close(true);
+        }
+        was
+    }
+    /// One step of the donut, which is there while files are held over the box.
+    pub fn donut(&mut self) {
+        let m = &mut self.st.making;
+        let to = if m.over && !m.held.is_empty() { 1.0 } else { 0.0 };
+        if m.open == to {
+            return;
+        }
+        m.open += (to - m.open) * 0.34;
+        if (to - m.open).abs() < 0.03 || m.held.is_empty() || self.motion.reduced {
+            m.open = to;
+        } else {
+            self.after(Tick::Donut, 14);
+        }
+        self.dirty |= topic::VIEW;
+    }
+    /// The kind of file that is pointed at in the donut. The files are no longer on the pointer after this.
+    pub fn aimed(&mut self) -> Option<String> {
+        let kind = self.st.making.aim.and_then(|i| self.st.choices(&self.st.making.held).0.get(i).map(|k| k.to_string()));
+        self.st.making.held.clear();
+        self.after(Tick::Donut, 0);
+        kind
+    }
+    /// Find out what can be made of the files on the page and on the pointer, once for every ending.
+    pub fn ask_offers(&mut self) {
+        if !self.st.converts() {
+            return;
+        }
+        let box_has = self.st.convertible().unwrap_or_default();
+        let mut new: Vec<String> = [&box_has, &self.st.making.held].into_iter().flat_map(|f| smooth_core::convert::endings(f).unwrap_or_default()).collect();
+        new.sort();
+        new.dedup();
+        new.retain(|e| !self.st.making.known.contains_key(e));
+        if !new.is_empty() && crate::jobs::has_filee() {
+            self.st.making.known.extend(new.iter().map(|e| (e.clone(), None)));
+            crate::jobs::offers(&self.link, new);
+        }
+    }
+    pub fn convert(&mut self, kind: String) {
+        let Some(files) = self.st.convertible() else { return };
+        if self.st.making.busy.is_some() {
+            return;
+        }
+        // Next to a picture of the stash nobody would find it.
+        let ours = files.iter().any(|f| std::path::Path::new(f).starts_with(file("stash")));
+        let to = if ours { smooth_platform::apps::downloads() } else { None };
+        let m = &mut self.st.making;
+        m.run += 1;
+        (m.made, m.failed, m.busy) = (None, None, Some((kind.clone(), 0.0)));
+        self.converting = Some(crate::jobs::convert(&self.link, m.run, files, kind, to));
+        self.dirty |= topic::VIEW;
+    }
+    pub fn converted(&mut self, run: u64, c: smooth_core::convert::Course) {
+        if run != self.st.making.run {
+            return;
+        }
+        self.converting = None;
+        let ok = c.failed == 0 && !c.made.is_empty();
+        if !c.made.is_empty() {
+            self.keep(StashKind::Files(c.made));
+        }
+        let made = self.st.stash.items.first().map(|i| i.id).filter(|_| ok);
+        let m = &mut self.st.making;
+        (m.busy, m.made, m.failed) = (None, made, (!ok).then_some(c.why));
+        if ok {
+            m.picked = made.into_iter().collect();
+        }
+        self.dirty |= topic::VIEW;
+        if self.panel() != Some(&What::Home) || crate::views::island::leaf(&self.st) != Leaf::Stash {
+            self.st.making.unread = true;
+            let (title, body) = match made.and_then(|id| self.st.stash.get(id)) {
+                Some(i) => (tr("{} is ready").replace("{}", &crate::views::clips::title(i)), String::new()),
+                None => (tr("Could not be converted").to_string(), self.st.making.failed.clone().unwrap_or_default()),
+            };
+            self.say(&title, &body);
+            if let Some(t) = &mut self.st.toast {
+                t.to = To::Stash;
+            }
+        }
     }
     /// The list has changed, and these pictures are no longer in it.
     pub fn forget_pictures(&mut self, gone: Vec<String>) {
@@ -245,10 +414,17 @@ impl App {
         }
     }
     pub fn copy_item(&mut self, id: u64) {
-        let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
+        let ids = self.st.together(id);
+        let Some(k) = self.st.stash.joined(&ids) else { return };
         if self.put(&k) {
-            self.keep(k);
-            self.close(true);
+            if ids.len() == 1 {
+                self.keep(k);
+            }
+            self.unmark();
+            // One that was opened by pointing leaves with the pointer, and never had the keyboard.
+            if !self.soft {
+                self.close(true);
+            }
             self.say(tr("Copied"), "");
         }
     }
@@ -385,10 +561,12 @@ impl App {
 
     pub fn take_out(&mut self, id: u64, scale: f32) {
         let Some(item) = self.st.stash.get(id).cloned() else { return };
-        let load = match &item.kind {
-            StashKind::Text(t) | StashKind::Code { code: t, .. } => Load::Text(t.clone()),
-            StashKind::Files(f) => Load::Files(f.clone()),
-            StashKind::Image(p) => Load::Files(vec![p.clone()]),
+        let ids = self.st.together(id);
+        let load = match self.st.stash.joined(&ids) {
+            Some(StashKind::Text(t) | StashKind::Code { code: t, .. }) => Load::Text(t),
+            Some(StashKind::Files(f)) => Load::Files(f),
+            Some(StashKind::Image(p)) => Load::Files(vec![p]),
+            None => return,
         };
         // What hangs on the pointer: the picture, or a scrap with the text or the name on it.
         let face = item.face().and_then(|p| [BIG, "preview:"].iter().find_map(|k| self.st.icons.borrow().get(&format!("{k}{p}")).cloned().flatten()));
@@ -419,11 +597,25 @@ impl App {
                     ui.out = Default::default();
                 }
             }
+            if ids.len() > 1 {
+                let b = rect(a.right() - 25.0, a.y + 1.0, 24.0, 24.0);
+                let mut ui = Ui::new(p, st, crate::ui::Ctx { apps: 0, monitor, w, h });
+                ui.p.fill(b, 12.0, ui.c.accent);
+                ui.center(&ids.len().to_string(), b, 12.5, 600, ui.c.on_accent);
+                ui.out = Default::default();
+            }
         });
         let Ok(bgra) = drawn else { return };
         win::capture(None);
-        // Back to the program the user came from, which is often where it goes.
-        self.close(true);
+        if self.panel() == Some(&What::Home) && self.st.cfg.home.pages {
+            // It can go into a box on the same page, or into the bin.
+            self.st.bin = Bin { held: true, ..Default::default() };
+            self.st.making.held = self.st.only_files(&ids).unwrap_or_default();
+            self.dirty |= topic::VIEW;
+        } else {
+            // Back to the program the user came from, which is often where it goes.
+            self.close(true);
+        }
         // It is on the pointer now, and no longer in the pill.
         if let Some(s) = self.st.shot.as_mut().filter(|s| s.id == id) {
             s.away = true;
@@ -451,6 +643,7 @@ impl App {
         }
         let other = util::monitor_at(at.0, at.1) != util::monitor_at(t.at.0, t.at.1);
         (t.at, t.when) = (at, Instant::now());
+        self.hold_over(Some(at));
         self.later(Tick::Level, 70);
         if other {
             self.aside();
@@ -473,6 +666,25 @@ impl App {
     /// It was let go of, over a program that took it or not.
     pub fn taken(&mut self, yes: bool) {
         let Some(t) = self.taking.take() else { return };
+        let kind = self.aimed();
+        let over = self.hold_over(None);
+        if std::mem::take(&mut self.st.bin.held) {
+            self.dirty |= topic::VIEW;
+            // Until then the panel has not noticed that the pointer is elsewhere.
+            self.in_use = true;
+            self.leaves(if over.is_some() { 6000 } else { 1200 });
+        }
+        match over.filter(|_| yes) {
+            Some(Over::Convert) => {
+                self.put_forward(self.st.together(t.id));
+                self.unmark();
+                if let Some(k) = kind {
+                    self.convert(k);
+                }
+            }
+            Some(Over::Bin) => self.throw(t.id),
+            None => {}
+        }
         self.cancel(Tick::Level);
         let shot = self.st.shot.filter(|s| s.id == t.id);
         // A screenshot nobody wanted returns to the pill.

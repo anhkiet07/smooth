@@ -2,6 +2,7 @@
 use smooth_core::agents::Agent;
 use smooth_core::ask::{self, Step};
 use smooth_core::color::Color;
+use smooth_core::convert;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
@@ -71,6 +72,11 @@ pub enum Msg {
     Limits(Vec<Plan>, Found),
     /// Something of the answer to the question with this number.
     Answer(u64, Step),
+    /// What Filee offers for files with this ending.
+    Offers(String, convert::Kind),
+    Downloaded(Vec<String>),
+    Converting(u64, f32),
+    Converted(u64, convert::Course),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
@@ -487,6 +493,66 @@ fn answer(link: &Link, run: u64, question: &str, session: Option<String>, asking
     for line in BufReader::new(output.ok_or("")?).lines().map_while(Result::ok) {
         if let Some(s) = ask::step(&line, os::util::now()) {
             link.send(Msg::Answer(run, s));
+        }
+    }
+    if let Some(mut child) = asking.0.lock().unwrap().1.take() {
+        let _ = child.wait();
+    }
+    Ok(())
+}
+fn filee() -> Option<PathBuf> {
+    let at = |var: &str, rest: &str| std::env::var_os(var).map(|d| PathBuf::from(d).join(rest));
+    let known = [at("ProgramFiles", r"Filee\filee-cli.exe"), at("LOCALAPPDATA", r"Programs\Filee\filee-cli.exe")];
+    known.into_iter().flatten().find(|p| p.is_absolute() && p.is_file())
+}
+pub fn has_filee() -> bool {
+    filee().is_some()
+}
+/// Finds out what files with these endings can become.
+pub fn offers(link: &Link, endings: Vec<String>) {
+    let link = link.clone();
+    thread("offers", move || {
+        for e in endings {
+            let out = filee().and_then(|f| Command::new(f).args(["formats", &e, "--json"]).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output().ok());
+            let kind = out.map_or_else(Default::default, |o| convert::kind(&String::from_utf8_lossy(&o.stdout)));
+            link.send(Msg::Offers(e, kind));
+        }
+    });
+}
+/// Lets Filee make files of another kind, next to these or in the folder `to`.
+pub fn convert(link: &Link, run: u64, files: Vec<String>, kind: String, to: Option<PathBuf>) -> Asking {
+    let (link, asking) = (link.clone(), Asking::default());
+    let mine = asking.clone();
+    thread("convert", move || {
+        let mut course = convert::Course::new(files.len());
+        if let Err(e) = make(&link, run, &files, &kind, to, &mine, &mut course) {
+            course.why = e;
+        }
+        link.send(Msg::Converted(run, course));
+    });
+    asking
+}
+fn make(link: &Link, run: u64, files: &[String], kind: &str, to: Option<PathBuf>, asking: &Asking, course: &mut convert::Course) -> Result<(), String> {
+    let mut c = Command::new(filee().ok_or("")?);
+    c.arg("convert").args(files).args(["--to", kind, "--json"]);
+    if let Some(d) = to {
+        c.arg("-o").arg(d);
+    }
+    // It tells how far it is on the one, and sums it all up on the other.
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
+    let output = {
+        let mut a = asking.0.lock().unwrap();
+        if a.0 {
+            return Ok(());
+        }
+        let mut child = c.spawn().map_err(|e| e.to_string())?;
+        let output = child.stderr.take();
+        a.1 = Some(child);
+        output
+    };
+    for line in BufReader::new(output.ok_or("")?).lines().map_while(Result::ok) {
+        if let Some(v) = course.hear(&line) {
+            link.send(Msg::Converting(run, v));
         }
     }
     if let Some(mut child) = asking.0.lock().unwrap().1.take() {

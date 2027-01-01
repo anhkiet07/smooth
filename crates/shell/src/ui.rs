@@ -167,6 +167,12 @@ pub struct Out {
     pub caret: Option<Rect>,
     /// The weeks of a month: they can be pulled, and the wheel turns them.
     pub month: Option<Rect>,
+    /// A box that takes files.
+    pub drop: Option<Rect>,
+    /// The middle of the donut in it.
+    pub donut: Option<(f32, f32)>,
+    /// Where things are thrown away.
+    pub bin: Option<Rect>,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,

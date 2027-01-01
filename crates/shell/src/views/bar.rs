@@ -234,7 +234,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
                         To::Update => Act::Open(What::Update),
-                        To::Claude => Act::Open(What::Home),
+                        To::Claude | To::Stash => Act::Open(What::Home),
                     },
                 )
             }

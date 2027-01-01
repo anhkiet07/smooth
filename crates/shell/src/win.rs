@@ -41,6 +41,8 @@ pub enum Ev {
     /// The mouse was taken away in the middle of a drag.
     Lost,
     Wheel(isize, i32, i32, i32),
+    /// The wheel sideways: a tilt of it, or two fingers on a touchpad.
+    Swipe(isize, i32, i32, i32),
     Key(u16),
     Char(char),
     Ime(Ime),
@@ -63,6 +65,8 @@ pub enum Ev {
     /// Another instance was started with this request.
     Call(Call),
     /// Files or text dragged over a window; `None` when it leaves.
+    /// These files are coming with the pointer.
+    Held(Vec<String>),
     Drag(isize, Option<(i32, i32)>),
     Drop(isize, Vec<String>, Option<String>),
     /// A screen reader or another tool wants something from the place with this number.
@@ -77,7 +81,7 @@ pub enum Call {
 
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
-    static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
+    static CURSOR: Cell<Cursor> = const { Cell::new(Cursor::Arrow) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
@@ -112,11 +116,27 @@ pub fn next() -> Option<Ev> {
     }
     e
 }
-/// The pointer over text: a text cursor.
-pub fn text_cursor(on: bool) {
-    if TEXT_CURSOR.replace(on) != on {
+/// What the pointer looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    Arrow,
+    Text,
+    /// Over an edge that can be pulled up and down.
+    Height,
+}
+impl Cursor {
+    fn name(self) -> PCWSTR {
+        match self {
+            Cursor::Arrow => IDC_ARROW,
+            Cursor::Text => IDC_IBEAM,
+            Cursor::Height => IDC_SIZENS,
+        }
+    }
+}
+pub fn cursor(on: Cursor) {
+    if CURSOR.replace(on) != on {
         unsafe {
-            if let Ok(c) = LoadCursorW(None, if on { IDC_IBEAM } else { IDC_ARROW }) {
+            if let Ok(c) = LoadCursorW(None, on.name()) {
                 SetCursor(Some(c));
             }
         }
@@ -179,8 +199,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_MOUSEWHEEL => {
                 push(Ev::Wheel(me, (w.0 >> 16) as i16 as i32, x, y));
             }
+            WM_MOUSEHWHEEL => {
+                push(Ev::Swipe(me, (w.0 >> 16) as i16 as i32, x, y));
+            }
             WM_SETCURSOR => {
-                if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {
+                if let Ok(c) = LoadCursorW(None, CURSOR.get().name()) {
                     SetCursor(Some(c));
                 }
                 return LRESULT(1);

@@ -511,6 +511,9 @@ impl Drop for Source {
     }
 }
 
+pub fn downloads() -> Option<PathBuf> {
+    known_dir(&FOLDERID_Downloads)
+}
 fn known_dir(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
 }
@@ -584,6 +587,37 @@ pub fn watch_desktop(post: Post<(Contents, Vec<(String, String)>)>) {
     });
 }
 
+/// Reports files that have arrived in this folder, once they are complete.
+pub fn watch_arrivals(dir: PathBuf, post: Post<Vec<String>>) {
+    use std::os::windows::fs::MetadataExt;
+    let there = move |dir: &Path| -> Vec<(String, u64)> {
+        let file = |f: std::fs::DirEntry| {
+            let m = f.metadata().ok()?;
+            // Neither folders nor what is hidden or of the system.
+            (!m.is_dir() && m.file_attributes() & 6 == 0).then(|| Some((f.file_name().into_string().ok()?, m.len())))?
+        };
+        std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(file).collect()
+    };
+    crate::util::thread("downloads-watch", move || {
+        let sources = Source::dir(&dir, false).into_iter().collect();
+        let all = std::sync::Mutex::new(smooth_core::downloads::Arrivals::new(there(&dir)));
+        let look: Post<()> = std::sync::Arc::new(move |()| {
+            let mut all = all.lock().unwrap();
+            loop {
+                let new = all.look(there(&dir));
+                if !new.is_empty() {
+                    post(new.iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect());
+                }
+                if !all.waits() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+        wait_loop(sources, None, look);
+    });
+}
+
 /// Reports whenever apps are installed or removed; sleeps in between.
 pub fn watch(post: Post<()>) {
     crate::util::thread("apps-watch", move || {
@@ -618,6 +652,29 @@ mod tests {
     fn programs_with_and_without_an_icon() {
         assert!(has_icon(&format!("{}\\explorer.exe", std::env::var("SystemRoot").unwrap())));
         assert!(!has_icon(&std::env::current_exe().unwrap().to_string_lossy()), "tests are built without one");
+    }
+    #[test]
+    fn what_arrives_is_told_once_it_is_complete() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("smooth-arrivals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old.txt"), "old").unwrap();
+        let (tx, rx) = channel();
+        let tx = std::sync::Mutex::new(tx);
+        watch_arrivals(
+            dir.clone(),
+            std::sync::Arc::new(move |v| {
+                let _ = tx.lock().unwrap().send(v);
+            }),
+        );
+        std::thread::sleep(Duration::from_millis(400));
+        std::fs::write(dir.join("new.pdf.crdownload"), "new").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(1500)).is_err());
+        std::fs::rename(dir.join("new.pdf.crdownload"), dir.join("new.pdf")).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), [dir.join("new.pdf").to_string_lossy()]);
+        assert!(rx.recv_timeout(Duration::from_millis(1200)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn dir_watcher_hears_added_and_removed_shortcuts() {

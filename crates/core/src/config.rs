@@ -215,7 +215,7 @@ pub struct Look {
     pub album_colour: bool,
     /// The day and the time in glass letters on the wallpaper of the main screen.
     pub desk_clock: bool,
-    /// Weather, calendar, battery and music in glass on the wallpaper.
+    /// Weather, calendar, battery, load and music in glass on the wallpaper.
     pub desk_widgets: bool,
     /// Which of them.
     pub tiles: Tiles,
@@ -229,11 +229,13 @@ pub struct Tiles {
     pub weather: bool,
     pub calendar: bool,
     pub battery: bool,
+    /// Processor, memory and the first disk.
+    pub load: bool,
     pub music: bool,
 }
 impl Default for Tiles {
     fn default() -> Self {
-        Self { weather: true, calendar: true, battery: true, music: true }
+        Self { weather: true, calendar: true, battery: true, load: false, music: true }
     }
 }
 
@@ -438,6 +440,10 @@ pub struct Home {
     pub calendar: bool,
     /// One thing at a time, side by side, instead of all of them below each other.
     pub pages: bool,
+    /// Files in the stash can become other kinds of files, if Filee is installed.
+    pub convert: bool,
+    /// What arrives in the Downloads folder is put into the stash, too.
+    pub downloads: bool,
     pub focus_minutes: i64,
 }
 
@@ -509,6 +515,8 @@ pub struct Ai {
     pub warn: bool,
     /// Questions to Claude Code on a page of the pill's panel.
     pub ask: bool,
+    /// How tall that page is; 0 leaves it to what is on it.
+    pub height: f32,
     /// By account. For the others see `usage::seats`.
     pub accounts: BTreeMap<String, Seat>,
 }
@@ -600,7 +608,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, pages: false, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, pages: false, convert: false, downloads: false, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -631,10 +639,24 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, ask: false, accounts: BTreeMap::new() }
+        Self {
+            t3: true,
+            claude: true,
+            codex: true,
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Left,
+            detail: Detail::Rings,
+            warn: true,
+            ask: false,
+            height: 0.0,
+            accounts: BTreeMap::new(),
+        }
     }
 }
 impl Ai {
+    pub const HEIGHT_MIN: f32 = 270.0;
+    pub const HEIGHT_MAX: f32 = 2000.0;
     /// What to show for a limit of which this share, 0–1, is used.
     pub fn shown(&self, used: f32) -> f32 {
         match self.count {
@@ -697,6 +719,7 @@ impl Config {
         self.look.sweep_groups();
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.ai.height = if self.ai.height > 0.0 { self.ai.height.clamp(Ai::HEIGHT_MIN, Ai::HEIGHT_MAX).round() } else { 0.0 };
         self.bar.pill_width = if self.bar.pill_width.is_finite() { self.bar.pill_width.clamp(Bar::PILL_WIDTH_MIN, Bar::PILL_WIDTH_MAX).round() } else { 224.0 };
         self.bar.pill_edge = if self.bar.pill_edge.is_finite() { self.bar.pill_edge.clamp(Bar::PILL_EDGE_MIN, Bar::PILL_EDGE_MAX).round() } else { 4.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
@@ -722,6 +745,11 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_page_has_a_sensible_height() {
+        let of = |v: &str| Config::parse(&format!("[ai]\nheight = {v}")).ai.height;
+        assert_eq!(["0.0", "-5.0", "nan", "90.0", "512.4", "9e9"].map(of), [0.0, 0.0, 0.0, 270.0, 512.0, 2000.0]);
+    }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

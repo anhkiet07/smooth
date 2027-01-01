@@ -235,6 +235,28 @@ impl Stash {
     pub fn get(&self, id: u64) -> Option<&StashItem> {
         self.items.iter().find(|i| i.id == id)
     }
+    /// Several things as one, to take them along. Files and pictures go as files; texts only if there is nothing else.
+    pub fn joined(&self, ids: &[u64]) -> Option<StashKind> {
+        let of: Vec<&StashItem> = ids.iter().filter_map(|id| self.get(*id)).collect();
+        if let [one] = of[..] {
+            return Some(one.kind.clone());
+        }
+        let (mut files, mut texts): (Vec<String>, Vec<&str>) = (vec![], vec![]);
+        for i in of {
+            match &i.kind {
+                StashKind::Files(f) => files.extend(f.iter().cloned()),
+                StashKind::Image(p) => files.push(p.clone()),
+                StashKind::Text(t) | StashKind::Code { code: t, .. } => texts.push(t),
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        files.retain(|f| seen.insert(f.clone()));
+        match (files.is_empty(), texts.is_empty()) {
+            (false, _) => Some(StashKind::Files(files)),
+            (true, false) => Some(StashKind::Text(texts.join("\n"))),
+            _ => None,
+        }
+    }
     pub fn remove(&mut self, id: u64) -> Vec<String> {
         let (gone, keep) = std::mem::take(&mut self.items).into_iter().partition(|i| i.id == id);
         self.items = keep;
@@ -267,6 +289,21 @@ impl Stash {
     }
 }
 
+/// A click on one of several things that can be chosen together. `far`: with everything from the last one chosen to here.
+pub fn mark(marks: &mut Vec<u64>, all: &[u64], id: u64, far: bool) {
+    let place = |id: u64| all.iter().position(|x| *x == id);
+    match (marks.last().and_then(|l| place(*l)), place(id)) {
+        (Some(a), Some(b)) if far => {
+            let row = &all[a.min(b)..=a.max(b)];
+            marks.retain(|m| !row.contains(m));
+            marks.extend(row.iter().filter(|m| **m != id));
+            marks.push(id);
+        }
+        _ if marks.contains(&id) => marks.retain(|m| *m != id),
+        _ => marks.push(id),
+    }
+}
+
 fn images(v: &[StashItem]) -> Vec<String> {
     v.iter()
         .filter_map(|i| match &i.kind {
@@ -279,6 +316,30 @@ fn images(v: &[StashItem]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn several_are_chosen_one_by_one_or_in_a_row() {
+        let (all, mut m) = ([9, 8, 7, 6, 5], vec![]);
+        mark(&mut m, &all, 8, false);
+        mark(&mut m, &all, 5, true);
+        assert_eq!(m, [8, 7, 6, 5]);
+        mark(&mut m, &all, 7, false);
+        assert_eq!(m, [8, 6, 5]);
+        let mut none = vec![];
+        mark(&mut none, &all, 6, true);
+        assert_eq!(none, [6], "nothing to begin the row with");
+    }
+    #[test]
+    fn several_go_as_one() {
+        let mut s = Stash::default();
+        for (n, k) in [StashKind::Text("a".into()), StashKind::Text("b".into()), StashKind::Image("p.png".into()), StashKind::Files(vec!["x".into(), "p.png".into()])].into_iter().enumerate() {
+            s.push(k, n as i64, None);
+        }
+        let ids: Vec<u64> = s.items.iter().map(|i| i.id).collect();
+        assert_eq!(s.joined(&ids), Some(StashKind::Files(vec!["x".into(), "p.png".into()])));
+        assert_eq!(s.joined(&ids[2..]), Some(StashKind::Text("b\na".into())));
+        assert_eq!(s.joined(&ids[1..2]), Some(StashKind::Image("p.png".into())), "one stays what it is");
+        assert_eq!(s.joined(&[99]), None);
+    }
     #[test]
     fn one_flight_per_capture_not_one_per_clipboard_message() {
         let mut offers = ShotOffers::default();

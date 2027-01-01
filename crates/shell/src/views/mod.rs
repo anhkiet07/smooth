@@ -159,7 +159,8 @@ pub fn key(st: &State, w: &What) -> Key {
             String::new(),
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
-        What::Home if st.cfg.home.pages => (format!("home{:?}", island::leaf(st)), String::new()),
+        // Another day has another list.
+        What::Home if st.cfg.home.pages => (format!("home{:?}", island::leaf(st)), if island::leaf(st) == Leaf::Calendar { st.day.key() } else { String::new() }),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
@@ -175,7 +176,7 @@ pub fn key(st: &State, w: &What) -> Key {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
-        What::Home if st.cfg.home.pages => (island::SIZE.0.min(ctx.w - 24.0), island::SIZE.1),
+        What::Home if st.cfg.home.pages => (island::SIZE.0.min(ctx.w - 24.0), island::height(st).min(ctx.h - 24.0)),
         What::Home => home::size(st, ctx),
         What::Calendar => home::calendar_size(st, ctx),
         What::Start => start::size(st, ctx),

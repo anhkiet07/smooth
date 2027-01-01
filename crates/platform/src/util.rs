@@ -238,6 +238,10 @@ pub fn cursor() -> (i32, i32) {
 pub fn pressed(k: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(k.0 as i32) != 0 }
 }
+/// Whether a key is down now, whoever has the keyboard.
+pub fn down(k: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(k.0 as i32) < 0 }
+}
 /// Whether a button of the mouse is down.
 pub fn mouse_down() -> bool {
     [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)

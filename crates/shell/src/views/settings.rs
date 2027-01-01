@@ -241,6 +241,7 @@ fn rows(l: &mut List, p: Page) {
                 if st.battery.is_some() {
                     l.toggle(tr("Battery"), "", on.battery, |c| c.look.tiles.battery ^= true);
                 }
+                l.toggle(tr("Processor, memory and disk"), "", on.load, |c| c.look.tiles.load ^= true);
                 l.toggle(tr("Music"), "", on.music, |c| c.look.tiles.music ^= true);
             }
             l.toggle(tr("Groups instead of desktop icons"), tr("Glass tiles with apps and files; what is in no group has a tile too"), cfg.look.desk_groups, |c| c.look.desk_groups ^= true);
@@ -379,6 +380,12 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
+            if cfg.home.pages && cfg.home.stash {
+                l.toggle(tr("Convert files"), tr("Files in the stash become PDF, JPG and more, through the app Filee"), cfg.home.convert, |c| c.home.convert ^= true);
+            }
+            if cfg.home.stash {
+                l.toggle(tr("Keep downloads"), tr("What arrives in the Downloads folder is in the stash, too"), cfg.home.downloads, |c| c.home.downloads ^= true);
+            }
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             // It is at the clock then.

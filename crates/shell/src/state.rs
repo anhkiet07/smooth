@@ -4,6 +4,7 @@ use smooth_core::agents::{Agent, Phase};
 use smooth_core::ask::{Said, Step};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::convert;
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -12,7 +13,8 @@ use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
 use smooth_core::lyrics::Song;
 use smooth_core::release::{Release, Version};
-use smooth_core::stash::{Sort, Stash};
+use smooth_core::spans::{self, Part};
+use smooth_core::stash::{Sort, Stash, StashKind};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
@@ -177,6 +179,44 @@ impl Ask {
     }
 }
 
+/// Where things of the stash are thrown away.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bin {
+    /// Something of the stash hangs on the pointer.
+    pub held: bool,
+    /// How close that is, from 0 to 1.
+    pub near: f32,
+    pub over: bool,
+}
+
+/// Files of the stash that become other files.
+#[derive(Clone, Debug, Default)]
+pub struct Making {
+    /// What of the stash it is about.
+    pub picked: Vec<u64>,
+    /// Something is being held over the box.
+    pub over: bool,
+    /// The files on the pointer, wherever they come from.
+    pub held: Vec<String>,
+    /// How far the donut with the choices has opened, from 0 to 1, and which piece is pointed at.
+    pub open: f32,
+    pub aim: Option<usize>,
+    /// Filee is installed.
+    pub there: bool,
+    /// What Filee offers for an ending. `None` while it is being asked.
+    pub known: HashMap<String, Option<convert::Kind>>,
+    /// Which run is awaited; what still comes of another one is not wanted any more.
+    pub run: u64,
+    /// What is being made, and how far that is.
+    pub busy: Option<(String, f32)>,
+    /// The thing in the stash that came of the last one.
+    pub made: Option<u64>,
+    /// Why there is none.
+    pub failed: Option<String>,
+    /// Nobody has seen how it ended yet.
+    pub unread: bool,
+}
+
 /// The pages of the pill's panel when it is wide.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Leaf {
@@ -290,6 +330,8 @@ pub enum Act {
     /// Forget the conversation and begin another.
     AskNew,
     AskCopy(usize),
+    /// The lower edge of that page, to pull it longer. A click makes it tall, or as it was.
+    Stretch,
     /// What the drawer is held by.
     Grip,
     /// Copy it and put it where the user was writing.
@@ -298,6 +340,18 @@ pub enum Act {
     StashPin(u64),
     StashDelete(u64),
     StashClear,
+    /// Choose nothing any more.
+    Unmark,
+    /// Choose this one too, or not any more.
+    Mark(u64),
+    MarkAll,
+    /// Make files of this kind of something in the stash.
+    Convert(String),
+    /// Ask on its page what it should become.
+    ConvertPick(u64),
+    /// Back to where a file can be chosen.
+    ConvertNew,
+    ConvertStop,
     Sort(Sort),
     /// Draw on a picture.
     Edit(String),
@@ -307,6 +361,10 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
+    /// All notifications of one span of time.
+    NotesDismiss(Part),
+    /// Show or put away what is below its heading.
+    NotesFold(Part),
     NotesClear,
     CopyCode,
     Day(Date),
@@ -395,6 +453,7 @@ pub enum To {
     Thread(String),
     Update,
     Claude,
+    Stash,
 }
 
 /// What is known about new versions.
@@ -524,6 +583,8 @@ pub struct State {
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
+    /// Those of which only the heading is shown.
+    pub folded: Vec<Part>,
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
@@ -561,7 +622,17 @@ pub struct State {
     // The interface itself.
     pub tab: Tab,
     pub leaf: Leaf,
+    /// Which side it came from: 1 for the right.
+    pub side: i32,
     pub ask: Ask,
+    pub making: Making,
+    pub bin: Bin,
+    /// What is chosen in the stash. While there is something, clicks choose instead of opening.
+    pub marks: Vec<u64>,
+    /// The page with Claude is being pulled to this height.
+    pub stretch: Option<f32>,
+    /// A box is being drawn around things of the stash.
+    pub sweeping: bool,
     pub day: Date,
     pub month: bool,
     /// How many weeks the month hangs below its place, and since when it glides back from where.
@@ -596,6 +667,7 @@ pub struct Seen {
     pub weather: bool,
     pub calendar: bool,
     pub battery: bool,
+    pub load: bool,
     pub music: bool,
 }
 
@@ -605,6 +677,53 @@ impl State {
         match w {
             What::Quick(q) if self.cfg.bar.drawer() => What::Drawer(q),
             w => w,
+        }
+    }
+    /// Whether there is a box to convert files in, next to the stash.
+    pub fn converts(&self) -> bool {
+        self.cfg.home.convert && self.cfg.home.pages && self.cfg.home.stash
+    }
+    /// The files in something of the stash.
+    pub fn files_of(&self, id: u64) -> Vec<String> {
+        match self.stash.get(id).map(|i| &i.kind) {
+            Some(StashKind::Files(f)) => f.clone(),
+            Some(StashKind::Image(p)) => vec![p.clone()],
+            _ => vec![],
+        }
+    }
+    /// What these can become, whether that is still being asked, and whether Filee lacks something for more.
+    pub fn choices(&self, files: &[String]) -> (Vec<&'static str>, bool, bool) {
+        let known: Option<Vec<_>> = convert::endings(files).map(|e| e.iter().map(|e| self.making.known.get(e).and_then(|k| k.as_ref())).collect());
+        let ready: Vec<_> = known.iter().flatten().flatten().copied().collect();
+        let asked = known.as_ref().is_some_and(|k| k.len() > ready.len());
+        // What one of them can become says nothing about the others.
+        (if asked { vec![] } else { convert::choices(&ready) }, asked, ready.iter().any(|k| k.lacks))
+    }
+    /// The files in the box to be converted.
+    pub fn convertible(&self) -> Option<Vec<String>> {
+        self.only_files(&self.making.picked).filter(|_| self.converts())
+    }
+    /// All the files in these, if there is nothing else in them.
+    pub fn only_files(&self, ids: &[u64]) -> Option<Vec<String>> {
+        let each: Vec<Vec<String>> = ids.iter().map(|id| self.files_of(*id)).collect();
+        let mut v = vec![];
+        for f in each.iter().flatten() {
+            if !v.contains(f) {
+                v.push(f.clone());
+            }
+        }
+        (!v.is_empty() && each.iter().all(|e| !e.is_empty())).then_some(v)
+    }
+    /// What is chosen in the stash, in the order it has there.
+    pub fn marked(&self) -> Vec<u64> {
+        self.stash.items.iter().map(|i| i.id).filter(|id| self.marks.contains(id)).collect()
+    }
+    /// What is meant by something done to this one: as in a folder, all that is chosen if it is among them.
+    pub fn together(&self, id: u64) -> Vec<u64> {
+        if self.marks.contains(&id) {
+            self.marked()
+        } else {
+            vec![id]
         }
     }
     /// What of that is on this screen.
@@ -657,6 +776,7 @@ impl State {
             top: vec![],
             notes: vec![],
             notes_denied: false,
+            folded: vec![],
             toast: None,
             code: None,
             shot: None,
@@ -685,7 +805,13 @@ impl State {
             timer: None,
             tab: Tab::Stash,
             leaf: Leaf::Home,
+            side: 0,
             ask: Ask::default(),
+            making: Making::default(),
+            bin: Bin::default(),
+            marks: vec![],
+            sweeping: false,
+            stretch: None,
             day: Date::of(now),
             month: false,
             pull: 0.0,
@@ -881,6 +1007,10 @@ impl State {
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         v
     }
+    /// The notifications by when they came.
+    pub fn spans(&self) -> Vec<(Part, Vec<&os::notify::Note>)> {
+        spans::gather(&self.notes, |n| os::util::to_local(n.at), self.now)
+    }
     pub fn unread(&self) -> usize {
         self.notes.len()
     }
@@ -889,6 +1019,26 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_file_that_is_still_there_can_be_converted() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.stash.push(StashKind::Text("a".into()), 1, None);
+        let text = st.stash.items[0].id;
+        st.stash.push(StashKind::Files(vec![r"C:\a.docx".into()]), 2, None);
+        let file = st.stash.items[0].id;
+        st.making.picked = vec![file];
+        assert_eq!(st.convertible(), None, "only if it is wanted");
+        (st.cfg.home.convert, st.cfg.home.pages) = (true, true);
+        assert_eq!(st.convertible(), Some(vec![r"C:\a.docx".into()]));
+        st.making.picked = vec![file, text];
+        assert_eq!(st.convertible(), None);
+        st.making.picked = vec![file];
+        assert_eq!(st.together(file), [file]);
+        st.marks = vec![text, file];
+        assert_eq!(st.together(file), [file, text]);
+        st.stash.remove(file);
+        assert_eq!(st.convertible(), None);
+    }
     #[test]
     fn hello_is_said_once_when_there_is_something_better() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });

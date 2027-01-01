@@ -123,6 +123,7 @@ pub fn run(args: &[String]) -> Result<()> {
 /// Widgets and some groups of what comes with Windows.
 fn on_the_desktop(st: &mut State) {
     st.cfg.look.desk_widgets = true;
+    st.cfg.look.tiles.load = true;
     st.cfg.look.groups.clear();
     let store = |n: &str| format!("Microsoft.{n}_8wekyb3d8bbwe!App");
     let file = |n: &str| format!(r"C:\Windows\{n}");
@@ -170,7 +171,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "home" => What::Home,
-        "leaf-claude" | "leaf-claude-thinking" | "leaf-claude-new" => {
+        "leaf-claude" | "leaf-claude-thinking" | "leaf-claude-new" | "leaf-claude-long" => {
+            st.cfg.ai.height = if name == "leaf-claude-long" { 640.0 } else { 0.0 };
             (st.cfg.home.pages, st.cfg.bar.pill, st.cfg.ai.ask, st.leaf, st.field) = (true, PillAt::Top, true, Leaf::Claude, Some(Field::Ask));
             let said = |question: &str, answer: &str| Said { question: question.into(), answer: answer.into(), failed: false };
             if name != "leaf-claude-new" {
@@ -185,13 +187,72 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Home
         }
+        "donut" | "donut-aim" | "donut-few" | "donut-ask" | "donut-none" | "donut-drop" | "mark" | "mark-convert" | "bin-far" | "bin-near" | "bin-over" | "convert-to" | "convert-over"
+        | "convert-none" | "converting" | "converted" | "not-converted" => {
+            pick(st, "leaf-stash")?;
+            let id = st.stash.items.first()?.id;
+            st.making.picked = vec![id];
+            if name.starts_with("donut") {
+                let held = match name {
+                    "donut-ask" => "a.odt",
+                    "donut-none" => "a.xyz",
+                    "donut-few" => "a.ttf",
+                    _ => "a.docx",
+                };
+                let few = smooth_core::convert::Kind { category: "font".into(), targets: vec!["otf".into(), "woff2".into()], lacks: false };
+                st.making.known.extend([("xyz".to_string(), Some(Default::default())), ("ttf".to_string(), Some(few))]);
+                (st.making.picked, st.making.held, st.making.open, st.making.over) = (vec![], vec![held.into()], 1.0, true);
+                st.making.aim = (name == "donut-aim" || name == "donut-few").then_some(1);
+                st.bin.held = name != "donut-drop";
+            }
+            match name {
+                "mark" | "mark-convert" => {
+                    let files: Vec<u64> = st.stash.items.iter().map(|i| i.id).filter(|i| !st.files_of(*i).is_empty()).take(3).collect();
+                    match name {
+                        "mark-convert" => {
+                            let kind = st.making.known.get("docx").cloned()?;
+                            for e in smooth_core::convert::endings(&st.only_files(&files)?)? {
+                                st.making.known.entry(e).or_insert_with(|| kind.clone());
+                            }
+                            st.making.picked = files;
+                        }
+                        _ => st.marks = files,
+                    }
+                }
+                "convert-to" | "donut" | "donut-aim" | "donut-few" | "donut-ask" | "donut-none" | "donut-drop" => {}
+                "bin-far" => (st.making.picked, st.bin) = (vec![], Bin { held: true, ..Default::default() }),
+                "bin-near" => (st.making.picked, st.bin) = (vec![], Bin { held: true, near: 0.6, ..Default::default() }),
+                "bin-over" => (st.making.picked, st.bin) = (vec![], Bin { held: true, near: 1.0, over: true }),
+                "convert-over" => (st.making.picked, st.making.over) = (vec![], true),
+                "convert-none" => (st.making.picked, st.making.there) = (vec![], false),
+                "converting" => st.making.busy = Some(("pdf".into(), 0.42)),
+                "converted" => st.making.made = Some(id),
+                _ => st.making.failed = Some(String::new()),
+            }
+            What::Home
+        }
         _ if name.starts_with("leaf-") => {
             st.cfg.ai.ask = true;
             const ALL: [Leaf; 9] = [Leaf::Home, Leaf::Music, Leaf::Weather, Leaf::Calendar, Leaf::Todo, Leaf::Focus, Leaf::Stash, Leaf::Notes, Leaf::Controls];
             (st.cfg.home.pages, st.cfg.bar.pill, st.leaf) = (true, PillAt::Top, ALL.into_iter().find(|l| name[5..] == format!("{l:?}").to_lowercase())?);
             match st.leaf {
-                Leaf::Stash => copy(st),
+                Leaf::Stash => {
+                    copy(st);
+                    st.making.there = true;
+                    st.cfg.home.convert = true;
+                    st.stash.push(StashKind::Files(vec![r"C:\Users\me\Documents\Quarterly report.docx".into()]), os::util::now() + 1, None);
+                    let targets = ["pdf", "html", "epub", "txt", "md", "png", "jpg"].map(String::from).to_vec();
+                    st.making.known.insert("docx".into(), Some(smooth_core::convert::Kind { category: "document".into(), targets, lacks: true }));
+                }
                 Leaf::Focus => st.timer = None,
+                Leaf::Notes => {
+                    st.now = os::util::local_now();
+                    st.folded = vec![smooth_core::spans::Part::Yesterday];
+                    let first = st.notes[0].clone();
+                    for (id, hours) in [(3, 6), (4, 7), (5, 26), (6, 28), (7, 75)] {
+                        st.notes.push(os::notify::Note { id, at: first.at - hours * 3600, ..first.clone() });
+                    }
+                }
                 Leaf::Music => {
                     st.cfg.feeds.lyrics = true;
                     let lines = vec![(60.0, "And the harbour lights are calling".into()), (90.0, "All the boats back to the shore".into())];
@@ -358,7 +419,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if name == "bar-desk-island" {
                 // What it leaves out when the desktop says it.
                 st.main = 1;
-                st.on_desk = Seen { clock: true, weather: true, calendar: true, battery: true, music: true };
+                st.on_desk = Seen { clock: true, weather: true, calendar: true, battery: true, load: true, music: true };
             }
             if name.starts_with("bar") {
                 return Some(vec![]);

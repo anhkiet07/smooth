@@ -132,9 +132,70 @@ pub fn stays_out(low: f32, h: f32, speed: f32) -> bool {
     }
 }
 
+/// How close a point is to the middle of a place that draws things in: 1 is there, 0 is far away. In steps, as each
+/// of them is painted.
+pub fn nearness(dx: f32, dy: f32) -> f32 {
+    const FAR: f32 = 300.0;
+    const THERE: f32 = 36.0;
+    let v = 1.0 - (dx.hypot(dy) - THERE) / (FAR - THERE);
+    (v.clamp(0.0, 1.0) * 20.0).round() / 20.0
+}
+
+/// How a panel that was opened by pointing has been left by the pointer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Left {
+    /// Milliseconds since the pointer left it.
+    pub gone: u64,
+    /// Something in it was clicked, scrolled or dropped.
+    pub used: bool,
+    /// The pointer is only just outside.
+    pub near: bool,
+    /// A button of the mouse is down.
+    pub pressed: bool,
+}
+
+/// Whether such a panel closes now. Whoever only pointed at it is done with it; whoever used it may have slipped out,
+/// unless they go on somewhere else.
+pub fn closes(l: Left) -> bool {
+    let patience = match l {
+        Left { used: true, .. } => 6_000,
+        _ => 0,
+    };
+    !l.near && (l.pressed || l.gone >= patience)
+}
+
+/// The box between two points, and which of these it touches.
+pub fn swept(cells: &[(u64, Rect)], a: (f32, f32), b: (f32, f32)) -> (Rect, Vec<u64>) {
+    let r = rect(a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs());
+    let touches = |c: &Rect| c.x < r.right() && r.x < c.right() && c.y < r.bottom() && r.y < c.bottom();
+    (r, cells.iter().filter(|c| touches(&c.1)).map(|c| c.0).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_box_takes_what_it_touches_whichever_way_it_is_drawn() {
+        let cells: Vec<(u64, Rect)> = (0..6).map(|i| (i, rect((i % 3) as f32 * 100.0 + 10.0, (i / 3) as f32 * 100.0 + 10.0, 80.0, 80.0))).collect();
+        assert_eq!(swept(&cells, (95.0, 50.0), (205.0, 150.0)).1, [1, 4]);
+        assert_eq!(swept(&cells, (205.0, 150.0), (95.0, 50.0)), swept(&cells, (95.0, 50.0), (205.0, 150.0)));
+        assert!(swept(&cells, (92.0, 0.0), (98.0, 200.0)).1.is_empty(), "between two columns");
+    }
+    #[test]
+    fn a_panel_in_use_waits_for_the_pointer() {
+        let gone = |gone| Left { gone, ..Default::default() };
+        assert!(closes(gone(450)), "only pointed at");
+        assert!(!closes(Left { near: true, ..gone(450) }), "a slip over the edge");
+        assert!(!closes(Left { used: true, ..gone(3000) }));
+        assert!(closes(Left { used: true, ..gone(6000) }));
+        assert!(closes(Left { used: true, pressed: true, ..gone(100) }), "a click elsewhere");
+    }
+    #[test]
+    fn nearer_is_more() {
+        assert_eq!((nearness(0.0, 20.0), nearness(400.0, 0.0)), (1.0, 0.0));
+        let v: Vec<f32> = [250.0, 180.0, 90.0].map(|d| nearness(d, 0.0)).to_vec();
+        assert!(v[0] > 0.0 && v[0] < v[1] && v[1] < v[2] && v[2] < 1.0);
+    }
     #[test]
     fn a_pulled_panel() {
         assert_eq!(pulled(100.0, 440.0, 8.0), -340.0);

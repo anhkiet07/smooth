@@ -2,10 +2,11 @@
 use crate::layout::{strip, MARGIN};
 use crate::state::{Act, Menu, Seen, State, What};
 use crate::ui::{g, letter};
-use crate::views::bar::{battery_colors, battery_glyph, degrees, sky_glyph};
+use crate::views::bar::{battery_colors, battery_glyph, degrees, load_color, sky_glyph};
 use crate::views::widgets::sky_name;
 use smooth_compose::{Align, Gfx, Painter, TextStyle};
 use smooth_core::color::Color;
+use smooth_core::config::Island;
 use smooth_core::date::{minutes, Date};
 use smooth_core::i18n::tr;
 use smooth_core::lens::{soften, Cut};
@@ -65,7 +66,8 @@ pub fn tiles(st: &State) -> Vec<(What, Rect)> {
     }
     let battery = What::Quick(crate::state::Quick::Main);
     let middle = [(on.calendar, What::Calendar), (on.battery && st.battery.is_some(), battery)];
-    let rows = [(vec![(on.weather, What::Weather)], TILE), (middle.into(), TILE), (vec![(on.music, What::Home)], TILE * 0.72)];
+    let load = What::Widget(Island::Cpu);
+    let rows = [(vec![(on.weather, What::Weather)], TILE), (middle.into(), TILE), (vec![(on.load, load)], TILE * 0.78), (vec![(on.music, What::Home)], TILE * 0.72)];
     let (mut v, mut y) = (vec![], EDGE);
     for (row, h) in rows {
         let row: Vec<_> = row.into_iter().filter(|t| t.0).collect();
@@ -84,9 +86,21 @@ fn button(r: Rect) -> Rect {
     let a = r.inset(PAD.0, PAD.1);
     rect(a.right() - 34.0, a.cy() - 17.0, 34.0, 34.0)
 }
+/// What the tile about the computer tells, from left to right, and how full each of it is.
+pub fn loads(st: &State) -> [(Island, f32); 3] {
+    let s = &st.stats;
+    let full = |used: u64, total: u64| if total > 0 { used as f32 / total as f32 } else { 0.0 };
+    let disk = s.disks.first().map_or(0.0, |d| full(d.total.saturating_sub(d.free), d.total));
+    // Whole percents: less than that nobody would see.
+    [(Island::Cpu, s.cpu), (Island::Memory, full(s.mem_used, s.mem_total)), (Island::Disk, disk)].map(|(i, v)| (i, (v.clamp(0.0, 1.0) * 100.0).round() / 100.0))
+}
 /// What a click at this point of the window does.
 pub fn hit(st: &State, x: f32, y: f32) -> Option<Act> {
     let (what, r) = tiles(st).into_iter().find(|t| t.1.contains(x, y))?;
+    if let What::Widget(_) = what {
+        let n = r.columns(3, 0.0).iter().position(|c| x < c.right()).unwrap_or(2);
+        return Some(Act::Open(What::Widget(loads(st)[n].0)));
+    }
     // A little more than what is drawn, as a finger would want it.
     let toggle = what == What::Home && st.track.is_some() && button(r).inset(-8.0, -8.0).contains(x, y);
     Some(if toggle { Act::Media(smooth_platform::media::Cmd::Toggle) } else { Act::Open(what) })
@@ -95,6 +109,12 @@ pub fn hit(st: &State, x: f32, y: f32) -> Option<Act> {
 fn corner(screen: (i32, i32, i32, i32), scale: f32) -> (i32, i32) {
     let left = WIDE + EDGE + RIGHT;
     (screen.0 + screen.2 - (left * scale) as i32, screen.1 + (screen.3 as f32 * DOWN) as i32 - ((EDGE - 14.0) * scale) as i32)
+}
+/// Where the tile about the computer is on the screen, in units: what it opens stands beside it.
+pub fn load_place(st: &State, screen: (i32, i32, i32, i32), scale: f32) -> Option<Rect> {
+    let (x, y) = corner(screen, scale);
+    let r = tiles(st).into_iter().find(|t| matches!(t.0, What::Widget(_)))?.1;
+    Some(r.offset((x - screen.0) as f32 / scale, (y - screen.1) as f32 / scale))
 }
 /// What is on the desktop and not under something. `covered` is asked about parts of the screen: left, top, right, bottom.
 pub fn seen(st: &State, screen: (i32, i32, i32, i32), scale: f32, covered: impl Fn((i32, i32, i32, i32)) -> bool) -> Seen {
@@ -114,6 +134,7 @@ pub fn seen(st: &State, screen: (i32, i32, i32, i32), scale: f32, covered: impl 
             What::Weather => seen.weather = free,
             What::Calendar => seen.calendar = free,
             What::Home => seen.music = free,
+            What::Widget(_) => seen.load = free,
             _ => seen.battery = free,
         }
     }
@@ -148,6 +169,7 @@ pub fn widgets(gfx: &Gfx, st: &State, glass: &Glass, screen: (i32, i32, i32, i32
                 What::Weather => weather(p, st, a),
                 What::Calendar => calendar(p, st, a),
                 What::Home => music(p, st, a, button(r)),
+                What::Widget(_) => load(p, st, a),
                 _ => battery(p, st, a),
             }
         }
@@ -330,6 +352,21 @@ fn battery(p: &Painter, st: &State, mut a: Rect) {
     let sub = if b.plugged { tr("Plugged in").to_string() } else { b.minutes.map_or(tr("On battery").to_string(), |m| tr("{} left").replace("{}", &i18n::span(m as i64 * 60))) };
     say(p, &sub, r.cut_top(17.0), 12.0, 400, c.dim, Align::Left);
 }
+fn load(p: &Painter, st: &State, a: Rect) {
+    let c = &st.pal;
+    for (mut r, (i, v)) in a.columns(3, 0.0).into_iter().zip(loads(st)) {
+        let (glyph, name) = match i {
+            Island::Cpu => (g::CPU, tr("Processor")),
+            Island::Memory => (g::MEMORY, tr("Memory")),
+            _ => (g::DISK, tr("Disk")),
+        };
+        let top = r.cut_top(56.0);
+        p.ring(top.cx(), top.y + 25.0, 22.0, 5.5, v, load_color(c, v), c.track);
+        p.icon(glyph, rect(top.cx() - 14.0, top.y + 11.0, 28.0, 28.0), 16.0, c.text);
+        say(p, &i18n::percent((v * 100.0).round()), r.cut_top(22.0), 16.0, 600, c.text, Align::Center);
+        say(p, name, r.cut_top(17.0), 11.5, 400, c.dim, Align::Center);
+    }
+}
 fn music(p: &Painter, st: &State, mut a: Rect, r: Rect) {
     let c = &st.pal;
     let art = a.cut_left(a.h);
@@ -371,7 +408,7 @@ mod tests {
     #[test]
     fn only_what_is_free_counts_as_seen() {
         let mut st = state();
-        let all = Seen { clock: true, weather: true, calendar: true, battery: false, music: true };
+        let all = Seen { clock: true, weather: true, calendar: true, battery: false, load: false, music: true };
         assert_eq!(seen(&st, SCREEN, 1.0, |_| false), all);
         assert_eq!(seen(&st, SCREEN, 1.0, |_| true), Seen::default());
         // A small window over the tile at the bottom, and one below the clock.
@@ -396,6 +433,28 @@ mod tests {
         assert_eq!(tiles(&st)[0].1.w, WIDE);
         (st.cfg.look.tiles.battery, st.cfg.look.tiles.music) = (false, false);
         assert!(tiles(&st).is_empty());
+    }
+    #[test]
+    fn each_third_opens_what_it_tells_about() {
+        let mut st = state();
+        assert!(!tiles(&st).iter().any(|t| matches!(t.0, What::Widget(_))));
+        st.cfg.look.tiles.load = true;
+        assert!(seen(&st, SCREEN, 1.0, |_| false).load);
+        let r = tiles(&st).into_iter().find(|t| matches!(t.0, What::Widget(_))).unwrap().1;
+        let at = |x| match hit(&st, x, r.cy()) {
+            Some(Act::Open(What::Widget(i))) => i,
+            _ => panic!("nothing there"),
+        };
+        assert_eq!([at(r.x + 2.0), at(r.cx()), at(r.right() - 2.0)], [Island::Cpu, Island::Memory, Island::Disk]);
+    }
+    #[test]
+    fn loads_come_in_whole_percents() {
+        let mut st = state();
+        // Nothing is known yet.
+        assert_eq!(loads(&st).map(|l| l.1), [0.0; 3]);
+        (st.stats.cpu, st.stats.mem_used, st.stats.mem_total) = (0.4149, 3, 4);
+        st.stats.disks = vec![smooth_platform::stats::Disk { letter: 'C', label: String::new(), free: 25, total: 100, busy: 0.0 }];
+        assert_eq!(loads(&st).map(|l| l.1), [0.41, 0.75, 0.75]);
     }
     #[test]
     fn the_button_only_works_with_music() {

@@ -414,7 +414,7 @@ impl Overlay {
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     // Growing swings a little, going back does not.
                     let spring = match panel {
-                        _ if held || unseen => None,
+                        _ if held || unseen || st.stretch.is_some() => None,
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
                         _ => motion.panel(),
                     };
@@ -477,6 +477,8 @@ impl Overlay {
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
                 What::Drawer(_) => drawer_at(cx.ctx, s, shown.drawer),
                 What::Group(_) => layout::beside(st, cx.ctx, p.from, s, 10.0),
+                // From a tile on the desktop, away from any bar.
+                What::Widget(_) if p.from.y > layout::STRIP && p.from.bottom() < cx.ctx.h - layout::strip(st) => layout::beside(st, cx.ctx, p.from, s, 10.0),
                 w if floats(st, w) => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
@@ -979,6 +981,12 @@ impl Overlay {
         let v = self.held.as_ref().unwrap();
         v.at((at.0 - self.m.x) as f32, (at.1 - self.m.y) as f32)?;
         v.lean(lean, motion.swing())
+    }
+    /// Over a donut it would hide what there is to choose.
+    pub fn shrink(&self, motion: Motion, small: bool) {
+        if let Some(v) = &self.held {
+            let _ = v.shrink(if small { 0.3 } else { 1.0 }, motion.follow());
+        }
     }
     /// The button is up. What was held goes into the program below, or is gone at once.
     pub fn let_go(&mut self, motion: Motion, gently: bool) {

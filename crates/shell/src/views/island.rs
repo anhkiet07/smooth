@@ -8,12 +8,29 @@ use smooth_compose::{Align, Painter};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::date::{countdown, minutes};
 use smooth_core::i18n::{capital, long_date, month_year, percent, tr, weekday, weekday_short};
+use smooth_core::stash::{StashItem, StashKind};
 use smooth_core::{month, rect, Rect};
 use smooth_platform::media::Cmd;
 use std::rc::Rc;
 
-/// The same on every page, so that the arrows stay under the pointer.
+/// The same on every page but one. The arrows are at the same height on all of them, to stay under the pointer.
 pub const SIZE: (f32, f32) = (740.0, 270.0);
+/// The page with Claude after a click on its lower edge.
+pub const LONG: f32 = 640.0;
+/// The stash has room for large pictures.
+const TALL: f32 = 408.0;
+pub fn height(st: &State) -> f32 {
+    if leaf(st) == Leaf::Claude {
+        let own = if st.ask.said.is_empty() { SIZE.1 } else { TALL };
+        return st.stretch.unwrap_or(if st.cfg.ai.height > 0.0 { st.cfg.ai.height } else { own });
+    }
+    let held = st.converts() && !st.making.held.is_empty();
+    if leaf(st) == Leaf::Stash && (held || !st.stash.items.is_empty()) {
+        TALL
+    } else {
+        SIZE.1
+    }
+}
 const SIDE: f32 = 50.0;
 const HEAD: f32 = 32.0;
 const FOOT: f32 = 32.0;
@@ -56,6 +73,8 @@ pub fn beside(st: &State, by: i32) -> Leaf {
 pub fn first(st: &State) -> Leaf {
     match st.pill() {
         _ if st.cfg.ai.ask && (st.ask.busy || st.ask.unread) => Leaf::Claude,
+        _ if st.converts() && (st.making.busy.is_some() || st.making.unread) => Leaf::Stash,
+        Pill::Toast if st.toast.as_ref().is_some_and(|t| t.to == To::Stash) => Leaf::Stash,
         Pill::Media => Leaf::Music,
         Pill::Timer => Leaf::Focus,
         Pill::Next(..) => Leaf::Calendar,
@@ -111,6 +130,12 @@ pub fn draw(ui: &mut Ui) {
         Leaf::Controls => controls(ui, a),
     }
     turns(ui, a, foot, on);
+    if on == Leaf::Claude {
+        let c = ui.c;
+        ui.p.fill(rect(whole.cx() - 24.0, whole.h - 8.0, 48.0, 4.0), 2.0, c.faint);
+        let s = ui.spot(rect(whole.cx() - 90.0, whole.h - 12.0, 180.0, 12.0), tr("Pull to make it longer"), 6.0, Act::Stretch);
+        (s.glow, s.tip) = (None, Some(tr("Pull to make it longer").into()));
+    }
 }
 
 /// The way to the pages beside this one.
@@ -119,7 +144,11 @@ fn turns(ui: &mut Ui, a: Rect, foot: Rect, on: Leaf) {
     let all = leaves(ui.st);
     let w = ui.p.area().w;
     for (x, by, glyph, label) in [(10.0, -1, g::LEFT, tr("Previous")), (w - 38.0, 1, g::RIGHT, tr("Next"))] {
-        let b = rect(x, a.cy() - 14.0, 28.0, 28.0);
+        if by > 0 && on == Leaf::Stash && ui.st.making.open > 0.0 {
+            // The donut is there.
+            continue;
+        }
+        let b = rect(x, a.y + (SIZE.1 - 12.0 - HEAD - 10.0 - FOOT) / 2.0 - 14.0, 28.0, 28.0);
         ui.p.fill(b, 14.0, c.card);
         ui.p.icon(glyph, b, 11.0, c.dim);
         let to = beside(ui.st, by);
@@ -545,15 +574,24 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     ui.icon_button(top.cut_right(26.0).center(24.0, 24.0), g::RIGHT, tr("Later"), Act::Day(st.day.add_months(1)));
     ui.icon_button(top.cut_right(26.0).center(24.0, 24.0), g::LEFT, tr("Earlier"), Act::Day(st.day.add_months(-1)));
     top.cut_left(10.0);
-    ui.text(&month_year(st.day), top, 14.0, 600, c.accent);
+    // While it is being pulled, the month under the fingers; on its way, the one it goes to.
+    let shown = if st.glide.is_none() { month::seen(st.day, monday, st.pull) } else { st.day };
+    ui.text(&month_year(shown), top, 14.0, 600, c.accent);
     let first = month::first(st.day, monday);
     for (i, r) in m.cut_top(18.0).columns(7, 0.0).into_iter().enumerate() {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 10.5, 400, c.faint);
     }
     let tall = m.h / month::WEEKS as f32;
-    for week in 0..month::WEEKS {
-        for (i, r) in m.cut_top(tall).columns(7, 0.0).into_iter().enumerate() {
-            let d = first.add((week * 7 + i) as i64);
+    ui.out.month = Some(m);
+    let moving = st.pull != 0.0;
+    if moving {
+        ui.p.clip(m);
+    }
+    // One more while two of them are cut off.
+    let from = (-st.pull).floor() as i64;
+    for week in from..from + month::WEEKS as i64 + moving as i64 {
+        for (i, r) in rect(m.x, m.y + (week as f32 + st.pull) * tall, m.w, tall).columns(7, 0.0).into_iter().enumerate() {
+            let d = first.add(week * 7 + i as i64);
             let q = r.center(30.0, tall - 1.0);
             let on = d == st.day;
             if on {
@@ -563,7 +601,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
             }
             let ink = if on {
                 c.on_accent
-            } else if d.m != st.day.m {
+            } else if d.m != shown.m {
                 c.faint
             } else {
                 c.text
@@ -572,8 +610,13 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
             if !on && !st.agenda(d).is_empty() {
                 ui.p.circle(q.right() - 4.0, q.y + 5.0, 1.8, c.accent);
             }
-            ui.spot(q, &long_date(d), q.h / 2.0, Act::Day(d)).role = Role::Radio(on);
+            if !moving {
+                ui.spot(q, &long_date(d), q.h / 2.0, Act::Day(d)).role = Role::Radio(on);
+            }
         }
+    }
+    if moving {
+        ui.p.unclip();
     }
     let line = a.cut_left(41.0);
     ui.p.fill(rect(line.cx() - 0.5, line.y + 4.0, 1.0, line.h - 8.0), 0.5, c.track);
@@ -588,21 +631,53 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
     ui.field(a.cut_bottom(36.0), Field::Agenda, hint, Some(g::ADD), 13.0);
     a.cut_top(6.0);
-    let list = st.agenda(st.day);
-    if list.is_empty() {
-        ui.text(tr("Nothing planned"), a.cut_top(28.0), 13.0, 400, c.dim);
-    }
-    const ROWS: usize = 3;
-    for (i, e) in list.iter().take(ROWS).enumerate() {
-        let mut r = a.cut_top(31.0);
-        if let Some(k) = e.4 {
-            ui.icon_button(r.cut_right(28.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(k));
+    a.cut_bottom(4.0);
+    let mut tall = 0.0;
+    ui.p.inner(a, |p| tall = agenda(&mut Ui::on(p, st, ui.ctx, c), false));
+    ui.out.body = Some((a, tall));
+}
+/// The chosen day, then what comes after it. Returns how tall that is; `draw` is false to only find out.
+pub fn agenda(ui: &mut Ui, draw: bool) -> f32 {
+    let (st, c) = (ui.st, ui.c);
+    const AHEAD: i64 = 30;
+    let w = ui.p.area().w - 6.0;
+    let mut y = 0.0;
+    let mut row = |h: f32| {
+        y += h;
+        rect(0.0, y - h, w, h)
+    };
+    for n in 0..=AHEAD {
+        let d = st.day.add(n);
+        let list = st.agenda(d);
+        if n > 0 && list.is_empty() {
+            continue;
         }
-        if i + 1 == ROWS && list.len() > ROWS {
-            ui.right(&format!("+{}", list.len() - ROWS), r.cut_right(30.0), 12.0, 600, c.dim);
+        if n > 0 {
+            let r = row(32.0);
+            if draw {
+                let name = capital(&long_date(d));
+                let q = rect(r.x, r.y + 6.0, ui.p.measure(&name, 12.5, 600) + 14.0, 24.0);
+                ui.text(&name, q.inset(4.0, 0.0), 12.5, 600, c.dim);
+                ui.spot(q, &name, 9.0, Act::Day(d));
+            }
+        } else if list.is_empty() {
+            let r = row(28.0);
+            if draw {
+                ui.text(tr("Nothing planned"), r, 13.0, 400, c.dim);
+            }
         }
-        event(ui, r, e, 14.0);
+        for e in &list {
+            let mut r = row(31.0);
+            if !draw {
+                continue;
+            }
+            if let Some(k) = e.4 {
+                ui.icon_button(r.cut_right(28.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(k));
+            }
+            event(ui, r, e, 14.0);
+        }
     }
+    y
 }
 
 // Lists.
@@ -627,6 +702,10 @@ fn notes(ui: &mut Ui, a: Rect) {
     let st = ui.st;
     if !st.notes.is_empty() {
         ui.out.body = Some((a, super::home::list_height(st, Tab::Notes)));
+        // Next to the dots.
+        let label = tr("Clear everything");
+        let w = ui.p.measure(label, 13.0, 600) + 30.0;
+        ui.button(rect(a.x, a.bottom() + 2.0, w, 25.0), None, label, Kind::Normal, Act::NotesClear);
     } else if st.notes_denied {
         ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
         ui.button(rect(a.cx() - 80.0, a.bottom() - 36.0, 160.0, 32.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
@@ -636,38 +715,322 @@ fn notes(ui: &mut Ui, a: Rect) {
 }
 
 fn stash(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    if st.stash.items.is_empty() {
-        return ui.empty(a, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you"));
+    let st = ui.st;
+    let some = !st.stash.items.is_empty();
+    if some {
+        // Beside the dots.
+        let mut place = rect(a.x - 15.0, a.bottom() - 1.0, a.w + 15.0, 25.0);
+        let all = tr("Show everything");
+        let choosing = !st.marks.is_empty();
+        if !choosing {
+            ui.button(place.cut_right(ui.p.measure(all, 13.0, 600) + 30.0), None, all, Kind::Normal, Act::Open(What::Clips));
+        }
+        let left = match choosing {
+            false => vec![(tr("Clear everything"), Act::StashClear)],
+            true => vec![(tr("Done"), Act::Unmark), (tr("Select all"), Act::MarkAll)],
+        };
+        for (n, (label, act)) in left.into_iter().enumerate() {
+            let r = place.cut_left(ui.p.measure(label, 13.0, 600) + 28.0);
+            ui.button(r, None, label, if choosing && n == 0 { Kind::Normal } else { Kind::Quiet }, act);
+            place.cut_left(4.0);
+        }
+        a.cut_bottom(6.0);
     }
-    let foot = a.cut_bottom(32.0);
-    a.cut_bottom(8.0);
-    let tall = (a.h - 8.0) / 2.0;
-    let mut items = st.stash.items.iter();
-    for _ in 0..2 {
-        for r in a.cut_top(tall).columns(4, 8.0) {
-            let Some(i) = items.next() else { break };
+    // Things stay where they are while a box is drawn around them.
+    let choosing = !st.marks.is_empty() && !st.bin.held && st.making.held.is_empty() && (st.converts() || !st.sweeping);
+    if st.converts() || st.bin.held || choosing {
+        let mut side = a.cut_right(BOX);
+        a.cut_right(14.0);
+        if st.bin.held {
+            let small = side.h - DONUT * 2.0 - 10.0;
+            bin(ui, side.cut_bottom(if st.converts() { BIN + (small - BIN) * st.making.open } else { side.h }));
+            side.cut_bottom(10.0);
+        }
+        if choosing {
+            several(ui, side);
+        } else if st.converts() {
+            convert(ui, side);
+        }
+    }
+    if some {
+        let rows = shown(st).count().div_ceil(across(a.w));
+        ui.out.body = Some((a, rows as f32 * CELL.1));
+    } else {
+        ui.empty(a, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you"));
+    }
+}
+const BIN: f32 = 124.0;
+/// It opens up the closer something comes.
+fn bin(ui: &mut Ui, r: Rect) {
+    let (c, b) = (ui.c, ui.st.bin);
+    ui.out.bin = Some(r);
+    ui.p.fill(r, 20.0, if b.over { c.bad.alpha(0.22) } else { c.card });
+    if b.over {
+        ui.p.stroke(r.inset(1.0, 1.0), 19.0, 2.0, c.bad);
+    }
+    ui.p.circle(r.cx(), r.cy(), (17.0 + 29.0 * b.near).min(r.h / 2.0 - 4.0), c.bad.alpha(0.16 + 0.3 * b.near));
+    ui.p.icon(g::DELETE, r, 15.0 + 25.0 * b.near, if b.near > 0.0 { c.text } else { c.dim });
+}
+/// What can be done with all that is chosen.
+fn several(ui: &mut Ui, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    ui.p.fill(r, 20.0, c.card);
+    let mut a = r.inset(14.0, 14.0);
+    let ids = st.marked();
+    let Some(first) = ids.first().copied() else { return };
+    let delete = a.cut_bottom(38.0);
+    ui.p.fill(delete, 14.0, c.bad.alpha(0.2));
+    ui.center(tr("Delete"), delete, 13.0, 600, c.bad);
+    ui.spot(delete, tr("Delete"), 14.0, Act::StashDelete(first));
+    let files = st.only_files(&ids).is_some();
+    // Files and texts do not go onto the clipboard together.
+    if files || ids.iter().all(|id| st.files_of(*id).is_empty()) {
+        a.cut_bottom(8.0);
+        ui.button(a.cut_bottom(38.0), None, tr("Copy"), Kind::Normal, Act::StashCopy(first));
+    }
+    if files && st.converts() && st.making.there && st.making.busy.is_none() {
+        a.cut_bottom(8.0);
+        ui.button(a.cut_bottom(38.0), None, tr("Convert"), Kind::Primary, Act::ConvertPick(first));
+    }
+    let q = a.center(a.w, 66.0);
+    ui.p.icon(g::CHECK, rect(q.x, q.y, q.w, 32.0), 26.0, c.accent);
+    ui.center(&tr("{} selected").replace("{}", &ids.len().to_string()), rect(q.x, q.y + 42.0, q.w, 24.0), 15.0, 600, c.text);
+}
+/// How many of the copied things there are on the page.
+const SHELF: usize = 60;
+/// The least room for one of them: a picture with its name below.
+const CELL: (f32, f32) = (104.0, 128.0);
+const PICTURE: (f32, f32) = (84.0, 74.0);
+/// How wide the box is that takes files to convert.
+const BOX: f32 = 180.0;
+fn across(w: f32) -> usize {
+    ((w / CELL.0) as usize).max(1)
+}
+/// What of the stash is on the page.
+pub fn shown(st: &State) -> impl Iterator<Item = &StashItem> {
+    st.stash.items.iter().take(SHELF)
+}
+/// Whether a drag from this point of a cell takes the thing along.
+pub fn lifts(cell: Rect, x: f32, y: f32) -> bool {
+    rect(cell.cx() - PICTURE.0 / 2.0, cell.y + 7.0, PICTURE.0, PICTURE.1).contains(x, y)
+}
+/// As in a folder: a click opens, a drag takes it along, and the rest is in the menu.
+pub fn shelf(ui: &mut Ui) -> bool {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    let n = across(a.w);
+    for row in shown(st).collect::<Vec<_>>().chunks(n) {
+        for (i, r) in row.iter().zip(a.cut_top(CELL.1).columns(n, 0.0)) {
             let title = super::clips::title(i);
-            ui.p.fill(r, 16.0, c.card);
-            let s = ui.spot(r, &format!("{}: {title}", tr("Copy")), 16.0, Act::StashCopy(i.id));
-            (s.alt, s.take) = (Act::Open(What::Menu(Menu::Stash(i.id))), Some(i.id));
-            if i.face().is_some() {
-                super::clips::tile(ui, i, r, 16.0);
-                continue;
+            let files = st.files_of(i.id);
+            let (label, act) = match (&files[..], i.link()) {
+                ([f], _) => (tr("Open"), Act::Url(f.clone())),
+                // More than one: where they are.
+                ([f, ..], _) => (tr("Show in folder"), Act::Reveal(f.clone())),
+                (_, Some(l)) => (tr("Open link"), Act::Url(l.into())),
+                _ => (tr("Copy"), Act::StashCopy(i.id)),
+            };
+            let on = st.marks.contains(&i.id);
+            let (label, act) = if !st.marks.is_empty() { (tr("Select"), Act::Mark(i.id)) } else { (label, act) };
+            if on {
+                ui.p.fill(r.inset(3.0, 2.0), 14.0, c.accent.alpha(0.2));
             }
-            let mut q = r.inset(10.0, 8.0);
-            super::clips::tile(ui, i, q.cut_left(32.0).center(32.0, 32.0), 9.0);
-            q.cut_left(9.0);
-            ui.text(&title, rect(q.x, q.cy() - 18.0, q.w, 19.0), 12.5, 600, c.text);
-            ui.text(&ago(st, i.at), rect(q.x, q.cy() + 1.0, q.w, 16.0), 11.0, 400, c.faint);
+            let label = format!("{label}: {title}");
+            let s = ui.spot(r.inset(3.0, 2.0), &label, 14.0, act);
+            (s.alt, s.take, s.tip) = (Act::Open(What::Menu(Menu::Stash(i.id))), Some(i.id), Some(label));
+            let mut q = r.inset(8.0, 9.0);
+            let pic = q.cut_top(PICTURE.1).center(PICTURE.0, PICTURE.1);
+            thing(ui, i, pic);
+            if !st.marks.is_empty() {
+                let b = rect(pic.right() - 19.0, pic.bottom() - 19.0, 22.0, 22.0);
+                ui.p.fill(b, 11.0, if on { c.accent } else { Color::BLACK.alpha(0.45) });
+                ui.p.stroke(b, 11.0, 1.5, Color::WHITE.alpha(if on { 1.0 } else { 0.8 }));
+                if on {
+                    ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
+                }
+            }
+            q.cut_top(5.0);
+            ui.center(&title, q.cut_top(17.0), 12.0, 600, c.text);
+            ui.center(&ago(st, i.at), q.cut_top(14.0), 10.5, 400, c.faint);
+        }
+    }
+    true
+}
+/// What a thing looks like: a file as in Explorer, a text as a sheet of paper.
+fn thing(ui: &mut Ui, i: &StashItem, r: Rect) {
+    let c = ui.c;
+    if !ui.p.sees(r) {
+        return;
+    }
+    if let Some(f) = ui.st.files_of(i.id).first() {
+        return match ui.st.icon(&format!("preview:{f}")) {
+            Some(b) if i.face().is_some() => {
+                let k = (r.w / b.w as f32).min(r.h / b.h as f32);
+                let q = r.center(b.w as f32 * k, b.h as f32 * k);
+                ui.p.image(&b, q, 7.0, 1.0);
+                ui.p.stroke(q, 7.0, 1.0, c.line);
+            }
+            Some(b) => ui.p.image_fit(&b, r.center(68.0, 68.0), 1.0),
+            None => super::clips::tile(ui, i, r.center(52.0, 52.0), 12.0),
+        };
+    }
+    let q = r.center(66.0, r.h);
+    if !matches!(i.kind, StashKind::Text(_)) || i.link().is_some() || i.color().is_some() {
+        return super::clips::tile(ui, i, r.center(62.0, 62.0), 16.0);
+    }
+    ui.p.fill(q, 8.0, rgb(0xf4f4f6));
+    let line = i.line();
+    let words: String = line.chars().take(90).collect();
+    ui.p.inner(q.inset(7.0, 7.0), |p| {
+        let a = p.area();
+        p.text(&words, a, smooth_compose::TextStyle { size: 8.0, weight: 400, align: Align::Left, color: rgb(0x3a3a40), wrap: true });
+    });
+}
+
+/// How large the donut is that shows what files can become, and its hole.
+const DONUT: f32 = 113.0;
+pub const HOLE: f32 = 42.0;
+/// It opens where files are held over the box; they are let go of on what they should become.
+fn donut(ui: &mut Ui, r: Rect) {
+    let (st, c, m) = (ui.st, ui.c, &ui.st.making);
+    // As far as there is room beside the list and the edge of the panel.
+    let (x, y) = (r.x - 10.0 + DONUT, r.cy());
+    let around = rect(x - DONUT - 4.0, y - DONUT - 6.0, DONUT * 2.0 + 16.0, DONUT * 2.0 + 12.0);
+    ui.out.drop = Some(around);
+    ui.out.donut = Some((x, y));
+    let (kinds, asked, lacks) = st.choices(&m.held);
+    let k = 0.55 + 0.45 * m.open;
+    let base = if c.dark { rgb(0x2a2a30) } else { rgb(0xe4e4e9) };
+    let hole = rect(x - HOLE, y - HOLE, HOLE * 2.0, HOLE * 2.0);
+    if kinds.is_empty() {
+        ui.p.ring(x, y, (DONUT + HOLE) / 2.0 * k, (DONUT - HOLE - 8.0) * k, 0.0, base.alpha(m.open), base.alpha(m.open * 0.55));
+        ui.p.icon(if asked { g::REFRESH } else { g::CLOSE }, hole, 22.0, if asked { c.accent } else { c.dim });
+        if !asked {
+            let why = if lacks { tr("Filee needs another engine for this, such as FFmpeg") } else { tr("Filee cannot do anything with this") };
+            let h = ui.p.height(why, 12.0, 600, 150.0);
+            ui.p.text(why, rect(x - 75.0, y + HOLE - 8.0, 150.0, h + 1.0), smooth_compose::TextStyle { size: 12.0, weight: 600, align: Align::Center, color: c.text.alpha(m.open), wrap: true });
+        }
+        return;
+    }
+    let n = kinds.len() as f32;
+    for (i, kind) in kinds.iter().enumerate() {
+        let (at, on) = (i as f32 / n, m.aim == Some(i));
+        let half = 0.5 / n;
+        let far = if on { DONUT } else { DONUT - 6.0 };
+        let col = if on { c.accent } else { base };
+        if kinds.len() == 1 {
+            ui.p.ring(x, y, (far + HOLE) / 2.0 * k, (far - HOLE) * k, 0.0, col, col.alpha(m.open));
+        } else {
+            ui.p.wedge(x, y, HOLE * k, far * k, at - half, at + half, 1.5, col.alpha(m.open));
+        }
+        let (s, t) = (at * std::f32::consts::TAU).sin_cos();
+        let mid = (HOLE + DONUT - 4.0) / 2.0 * k;
+        let color = if on { c.on_accent } else { c.text };
+        ui.center(&kind.to_uppercase(), rect(x + s * mid - 32.0, y - t * mid - 10.0, 64.0, 20.0), 13.0, 600, color.alpha(m.open));
+    }
+    match m.aim.and_then(|i| kinds.get(i)) {
+        Some(kind) => ui.center(&kind.to_uppercase(), hole, 18.0, 700, c.accent),
+        None => ui.p.icon(g::REFRESH, hole, 24.0, c.accent.alpha(m.open)),
+    }
+}
+
+/// The box beside the stash: files go in, and come out as another kind.
+fn convert(ui: &mut Ui, r: Rect) {
+    let (st, c, m) = (ui.st, ui.c, &ui.st.making);
+    if m.there && m.open > 0.0 && !m.held.is_empty() && m.busy.is_none() {
+        return donut(ui, r);
+    }
+    ui.p.fill(r, 20.0, if m.over { c.accent.alpha(0.2) } else { c.card });
+    let mut a = r.inset(14.0, 14.0);
+    if !m.there {
+        a = a.center(a.w, 130.0);
+        ui.center(tr("Convert"), a.cut_top(24.0), 14.0, 600, c.text);
+        ui.para(tr("This free app turns files into other kinds on your computer"), a.cut_top(66.0), 12.0, c.dim);
+        ui.button(a.cut_bottom(32.0), None, "filee.sh", Kind::Normal, Act::Url("https://filee.sh".into()));
+        return;
+    }
+    ui.out.drop = Some(r);
+    let chosen = st
+        .convertible()
+        .and_then(|files| Some((files, st.stash.get(*m.picked.first()?)?)))
+        // While something is dragged the box only says that it takes it.
+        .filter(|_| !m.over && (!st.bin.held || m.busy.is_some()));
+    let Some((files, item)) = chosen else {
+        ui.p.stroke(r.inset(1.0, 1.0), 19.0, if m.over { 2.0 } else { 1.5 }, c.accent.alpha(if m.over { 1.0 } else { 0.55 }));
+        let q = a.center(a.w, 92.0);
+        ui.p.icon(g::REFRESH, rect(q.x, q.y, q.w, 32.0), 26.0, c.accent);
+        ui.center(tr("Convert"), rect(q.x, q.y + 42.0, q.w, 22.0), 15.0, 600, c.text);
+        ui.center(tr("Drop files here"), rect(q.x, q.y + 66.0, q.w, 18.0), 12.0, 400, c.dim);
+        return;
+    };
+    if let Some((_, far)) = m.busy.as_ref().filter(|_| st.bin.held) {
+        return ui.center(&percent((far * 100.0).round()), a.center(a.w, 40.0), 30.0, 600, c.text);
+    }
+    let mut title = super::clips::title(item);
+    if m.picked.len() > 1 {
+        // The way the stash names several files.
+        let first = std::path::Path::new(&files[0]).file_name().map(|n| n.to_string_lossy().into_owned());
+        title = if item.face().is_some() { title } else { first.unwrap_or(title) };
+    }
+    let mut head = a.cut_top(36.0);
+    if m.busy.is_none() {
+        ui.icon_button(head.cut_right(24.0).center(24.0, 24.0), g::CLOSE, tr("Another file"), Act::ConvertNew).tip = Some(tr("Another file").into());
+        head.cut_right(4.0);
+    }
+    super::clips::tile(ui, item, head.cut_left(36.0), 9.0);
+    head.cut_left(9.0);
+    if m.picked.len() > 1 {
+        let more = format!("+{}", files.len() - 1);
+        ui.right(&more, head.cut_right(ui.p.measure(&more, 12.5, 600) + 2.0), 12.5, 600, c.dim);
+        head.cut_right(5.0);
+    }
+    ui.text(&title, head, 12.5, 600, c.text);
+    a.cut_top(12.0);
+    if let Some((kind, far)) = &m.busy {
+        let mut q = a.center(a.w, 134.0);
+        ui.center(&percent((far * 100.0).round()), q.cut_top(40.0), 30.0, 600, c.text);
+        ui.center(&tr("Converting to {}").replace("{}", &kind.to_uppercase()), q.cut_top(22.0), 12.5, 400, c.dim);
+        let b = q.cut_top(24.0).center(a.w, 6.0);
+        ui.p.fill(b, 3.0, c.track);
+        ui.p.fill(rect(b.x, b.y, (b.w * far).max(6.0), b.h), 3.0, c.accent);
+        ui.button(q.cut_bottom(34.0), None, tr("Stop"), Kind::Normal, Act::ConvertStop);
+        return;
+    }
+    if m.made.is_some_and(|id| m.picked == [id]) {
+        let mut q = a.center(a.w, 156.0);
+        ui.p.icon(g::CHECK, q.cut_top(34.0), 26.0, c.good);
+        ui.center(tr("Done"), q.cut_top(24.0), 15.0, 600, c.text);
+        q.cut_top(12.0);
+        if let Some(f) = files.into_iter().next() {
+            ui.button(q.cut_top(38.0), None, tr("Open"), Kind::Primary, Act::Url(f.clone()));
+            q.cut_top(8.0);
+            ui.button(q.cut_top(38.0), None, tr("Show in folder"), Kind::Normal, Act::Reveal(f));
+        }
+        return;
+    }
+    let (choices, asked, lacks) = st.choices(&files);
+    if choices.is_empty() {
+        let why = match () {
+            _ if asked => tr("Looking at what it can become…"),
+            _ if lacks => tr("Filee needs another engine for this, such as FFmpeg"),
+            _ => tr("Filee cannot do anything with this"),
+        };
+        ui.para(why, a, 12.5, c.dim);
+        return;
+    }
+    let (words, color) = if m.failed.is_some() { (tr("Could not be converted"), c.bad) } else { (tr("Convert to"), c.dim) };
+    ui.text(words, a.cut_top(18.0), 12.0, 600, color);
+    a.cut_top(6.0);
+    for row in choices.chunks(2) {
+        for (t, r) in row.iter().zip(a.cut_top(41.0).columns(2, 8.0)) {
+            let label = t.to_uppercase();
+            ui.button(r, None, &label, Kind::Normal, Act::Convert(t.to_string())).label = tr("Converting to {}").replace("{}", &label);
         }
         a.cut_top(8.0);
     }
-    let [more, clear] = foot.center(foot.w.min(380.0), 30.0).columns(2, 8.0)[..] else { return };
-    ui.button(more, None, tr("Show everything"), Kind::Normal, Act::Open(What::Clips));
-    ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
 }
 
+// Claude.
 // Claude.
 
 /// The conversation; it is painted by `talk`.

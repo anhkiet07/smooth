@@ -3,13 +3,16 @@ use crate::win::{push, Ev};
 use smooth_platform::clipboard;
 use smooth_platform::util::hwnd;
 use std::cell::Cell;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::*;
+
+/// Something of our own is over a place that takes it.
+pub static WANTED: AtomicBool = AtomicBool::new(false);
 
 #[implement(IDropTarget)]
 struct Target {
@@ -42,7 +45,7 @@ fn text(d: &IDataObject) -> Option<String> {
 
 impl Target {
     fn effect(&self) -> DROPEFFECT {
-        if self.good.get() {
+        if self.good.get() || crate::take::OURS.load(Relaxed) && WANTED.load(Relaxed) {
             DROPEFFECT_COPY
         } else {
             DROPEFFECT_NONE
@@ -60,6 +63,7 @@ impl IDropTarget_Impl for Target_Impl {
             }
         }
         if self.good.get() {
+            push(Ev::Held(d.as_ref().map(files).unwrap_or_default()));
             push(Ev::Drag(self.win, Some((pt.x, pt.y))));
         }
         Ok(())

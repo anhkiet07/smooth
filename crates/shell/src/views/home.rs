@@ -6,6 +6,7 @@ use smooth_compose::Align;
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, tr, weekday_short};
 use smooth_core::month;
+use smooth_core::spans::Part;
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
@@ -283,6 +284,8 @@ fn rows(st: &State, t: Tab) -> usize {
         Tab::Notes => st.notes.len(),
     }
 }
+/// The heading of the notifications of one span of time.
+const SPAN: f32 = 34.0;
 fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
@@ -292,6 +295,12 @@ fn row_height(t: Tab) -> f32 {
 }
 /// The rows, and what is below them.
 pub(super) fn list_height(st: &State, t: Tab) -> f32 {
+    if t == Tab::Notes {
+        let all = st.spans();
+        let shown: usize = all.iter().filter(|s| !st.folded.contains(&s.0)).map(|s| s.1.len()).sum();
+        // The pages have the button for all of them below the list.
+        return all.len() as f32 * SPAN + shown as f32 * row_height(t) + if st.cfg.home.pages { 0.0 } else { 34.0 };
+    }
     rows(st, t) as f32 * row_height(t) + if t == Tab::Todo { 0.0 } else { 34.0 }
 }
 pub fn ago(st: &State, utc: i64) -> String {
@@ -306,9 +315,16 @@ pub fn ago(st: &State, utc: i64) -> String {
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    if st.cfg.home.pages && super::island::leaf(st) == Leaf::Claude {
-        super::island::talk(ui, true);
-        return;
+    if st.cfg.home.pages {
+        let own = match super::island::leaf(st) {
+            Leaf::Claude => super::island::talk(ui, true) > 0.0,
+            Leaf::Calendar => super::island::agenda(ui, true) > 0.0,
+            Leaf::Stash => super::island::shelf(ui),
+            _ => false,
+        };
+        if own {
+            return;
+        }
     }
     let shown = if st.cfg.home.pages { super::island::list(st) } else { tab(st) };
     let Some(t) = shown else { return };
@@ -364,22 +380,53 @@ pub fn body(ui: &mut Ui) {
             }
         }
         Tab::Notes => {
-            for n in &st.notes {
-                let mut r = a.cut_top(h);
-                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
-                r.cut_left(8.0);
-                ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
-                r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-                ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
-                let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
-                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+            for (part, notes) in st.spans() {
+                let open = !st.folded.contains(&part);
+                span(ui, a.cut_top(SPAN), part, notes.len(), open);
+                for n in notes.into_iter().filter(|_| open) {
+                    let mut r = a.cut_top(h);
+                    let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
+                    ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
+                    r.cut_left(8.0);
+                    ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
+                    r.cut_left(10.0);
+                    ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+                    ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
+                    ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
+                    let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
+                    ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+                }
             }
-            ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
+            if !st.cfg.home.pages {
+                ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
+            }
         }
     }
+}
+
+/// What belongs together because it came together: a click folds it, the button is rid of all of it.
+fn span(ui: &mut Ui, r: Rect, part: Part, n: usize, open: bool) {
+    let c = ui.c;
+    let name = match part {
+        Part::Night => tr("Early this morning").to_string(),
+        Part::Morning => tr("This morning").into(),
+        Part::Afternoon => tr("This afternoon").into(),
+        Part::Evening => tr("This evening").into(),
+        Part::Yesterday => tr("Yesterday").into(),
+        Part::Day(d) => capital(&long_date(d)),
+    };
+    let mut r = r.inset(0.0, 3.0);
+    let clear = tr("Clear these");
+    let w = ui.p.measure(clear, 13.0, 600) + 26.0;
+    ui.button(r.cut_right(w), None, clear, Kind::Normal, Act::NotesDismiss(part)).label = format!("{clear}: {name}");
+    r.cut_right(6.0);
+    ui.spot(r, &name, 10.0, Act::NotesFold(part)).role = Role::Toggle(open);
+    r.cut_left(8.0);
+    ui.p.icon(if open { g::DOWN } else { g::RIGHT }, r.cut_left(12.0), 9.0, c.dim);
+    r.cut_left(8.0);
+    let w = ui.p.measure(&name, 13.0, 600) + 8.0;
+    ui.text(&name, r.cut_left(w), 13.0, 600, c.text);
+    ui.text(&n.to_string(), r, 13.0, 400, c.dim);
 }
 
 fn calendar(ui: &mut Ui, mut a: Rect) {

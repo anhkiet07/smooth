@@ -97,7 +97,7 @@ Wi-Fi and volume.
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
-Colours follow the wallpaper. *Liquid* glass (*Settings → Appearance*, off by default) bends the wallpaper along its rim. *Clock on the desktop*, also there and off by default, puts the day and the time on the wallpaper in glass letters. *Widgets on the desktop* adds glass tiles with the weather, the calendar, the battery and the music; you choose which. What you see there, the bar and the pill leave out until a window covers it. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,
+Colours follow the wallpaper. *Liquid* glass (*Settings → Appearance*, off by default) bends the wallpaper along its rim. *Clock on the desktop*, also there and off by default, puts the day and the time on the wallpaper in glass letters. *Widgets on the desktop* adds glass tiles with the weather, the calendar, the battery and the music, and one with the processor, the memory and the disk; you choose which. What you see there, the bar and the pill leave out until a window covers it. *Convert files* (*Settings → Home panel*, with the wide pages) puts a box beside the stash in which files become PDF, JPG and other kinds; the work is done on your computer by [Filee](https://github.com/KnifeLemon/Filee), if it is installed. *Keep downloads*, also there, puts what arrives in the Downloads folder into the stash. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,
 and no movement when Windows is told to show no animations.
 
 **Languages:** English, Čeština, Deutsch, Español, Français, Italiano, Magyar, Polski, Português, Tiếng Việt, Türkçe, Русский, 日本語,

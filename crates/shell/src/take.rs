@@ -141,3 +141,27 @@ unsafe fn text(t: &str) -> Result<IDataObject> {
         Ok(data)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn files_from_different_folders_go_together() {
+        let dir = std::env::temp_dir().join(format!("smooth-take-{}", std::process::id()));
+        let all: Vec<String> = ["a", "b"].map(|d| dir.join(d).join(format!("{d}.txt")).to_string_lossy().into_owned()).to_vec();
+        for f in &all {
+            std::fs::create_dir_all(std::path::Path::new(f).parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        }
+        let n = unsafe {
+            let _ = OleInitialize(None);
+            let format = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let mut m = files(&all).unwrap().GetData(&format).unwrap();
+            let n = DragQueryFileW(HDROP(m.u.hGlobal.0), u32::MAX, None);
+            ReleaseStgMedium(&mut m);
+            n
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(n, 2);
+    }
+}

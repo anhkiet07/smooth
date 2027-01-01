@@ -45,6 +45,8 @@ pub enum Tick {
     Line,
     /// The month glides to its place.
     Glide,
+    /// Two fingers have let go of the month.
+    Settle,
     /// Another song has been playing for a moment: look for its words.
     Lyrics,
     Stats,
@@ -61,6 +63,10 @@ pub enum Tick {
     PillOpen,
     /// See whether the pointer is at a pill that lets clicks through.
     Watch,
+    /// The donut opens or closes.
+    Donut,
+    /// A box in the stash goes on past the edge.
+    Sweep,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -183,6 +189,7 @@ pub struct App {
     pub link: Link,
     /// The question Claude is at.
     pub asking: Option<jobs::Asking>,
+    pub converting: Option<jobs::Asking>,
     rx: Receiver<Msg>,
     host: isize,
     pub to: Services,
@@ -199,7 +206,10 @@ pub struct App {
     widgets: Option<OnDesk>,
     /// The groups of apps, in the same way.
     groups: Option<OnDesk>,
+    /// What the tile about the computer says right now.
+    loads: [(Island, f32); 3],
     desk_watched: bool,
+    downloads_watched: bool,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -216,6 +226,9 @@ pub struct App {
     pub turned: i32,
     /// When the wheel last turned a page.
     pub leafed: Instant,
+    pub swipe: smooth_core::swipe::Swipe,
+    /// When a wheel without notches, which is a touchpad, was last heard of.
+    pub fine: Option<Instant>,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -225,6 +238,12 @@ pub struct App {
     pub key_used: bool,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
     pub soft: bool,
+    /// Something in that panel was used, so it does not leave as soon as the pointer does.
+    pub in_use: bool,
+    /// The panel that has just closed because something else was clicked, where, and when.
+    gone: Option<(What, isize, Instant)>,
+    /// When the pointer left it.
+    pub left: Instant,
     /// The pointer has been elsewhere since the pill was last open, so it may open it again.
     pub pill_left: bool,
     /// Whose keyboard it was before a panel took it.
@@ -337,13 +356,16 @@ impl App {
             dirty: topic::ALL,
             timers: vec![],
             asking: None,
+            converting: None,
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             desk: None,
             widgets: None,
             groups: None,
+            loads: [(Island::Cpu, 0.0); 3],
             desk_watched: false,
+            downloads_watched: false,
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
@@ -353,11 +375,16 @@ impl App {
             key_used: false,
             turned: 0,
             leafed: Instant::now(),
+            swipe: Default::default(),
+            fine: None,
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,
             focus_name: String::new(),
             soft: false,
+            in_use: false,
+            gone: None,
+            left: Instant::now(),
             pill_left: true,
             before: 0,
             passing: None,
@@ -496,7 +523,10 @@ impl App {
                 self.groups(false);
             }
             self.refresh(dirty);
-            if dirty & (topic::CLOCK | topic::AGENDA | topic::WEATHER | topic::POWER | topic::MEDIA) != 0 {
+            let loads = crate::desk::loads(&self.st);
+            let moved = dirty & topic::STATS != 0 && self.st.on_desk.load && loads != self.loads;
+            if moved || dirty & (topic::CLOCK | topic::AGENDA | topic::WEATHER | topic::POWER | topic::MEDIA) != 0 {
+                self.loads = loads;
                 self.widgets(false);
             }
         }
@@ -550,6 +580,10 @@ impl App {
         crate::uia::publish(self);
     }
 
+    /// Whether somebody could read the tile about the computer.
+    fn load_seen(&self) -> bool {
+        self.visible && !self.game && self.st.on_desk.load
+    }
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
@@ -558,7 +592,8 @@ impl App {
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let bar = bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = widget.is_some_and(|i| measured(&i)) || bar || self.load_seen();
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -567,12 +602,17 @@ impl App {
                     250
                 } else if widget.is_some() {
                     1000
-                } else {
+                } else if bar {
                     2000
+                } else {
+                    3000
                 },
             );
         } else if !stats {
             self.cancel(Tick::Stats);
+        }
+        if self.panel() == Some(&What::Home) && crate::views::island::leaf(&self.st) == Leaf::Stash {
+            self.ask_offers();
         }
         // The second hand: a running timer, or a song that is being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
@@ -653,6 +693,7 @@ impl App {
             Tick::Song | Tick::Line => self.dirty |= topic::MEDIA,
             Tick::Lyrics => self.lyrics(),
             Tick::Glide => self.glide(),
+            Tick::Settle => self.settle_month(),
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(i)) => Some(*i),
@@ -661,7 +702,7 @@ impl App {
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
-                    disks: widget == Some(Island::Disk) || disk_bar,
+                    disks: widget == Some(Island::Disk) || disk_bar || self.load_seen(),
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
                     top: match widget {
                         Some(Island::Memory) => Some(true),
@@ -704,6 +745,8 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
+            Tick::Sweep => self.sweep_on(),
+            Tick::Donut => self.donut(),
             Tick::Windows => {
                 self.windows();
                 self.look_around();
@@ -732,8 +775,9 @@ impl App {
                 }
             }
             Tick::Unhover => {
-                if self.soft {
-                    self.close(false);
+                // What is dragged out of the panel may still go somewhere in it.
+                if self.soft && !self.st.bin.held {
+                    self.unhover();
                 }
             }
             Tick::Reveal => {
@@ -857,6 +901,7 @@ impl App {
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
                 // What is in the middle of the screen is a window of its own, and stays next to the others.
                 if !on && !self.soft && here(&self.shown.panel) && !self.panel().is_some_and(in_the_middle) {
+                    self.gone = self.shown.panel.as_ref().map(|p| (p.what.clone(), p.monitor, Instant::now()));
                     self.close(false);
                 } else if !on {
                     if here(&self.shown.menu) {
@@ -936,6 +981,7 @@ impl App {
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
+            Ev::Held(files) => self.st.making.held = files,
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
@@ -1279,6 +1325,18 @@ impl App {
                     }
                 }
             }
+            Msg::Offers(e, k) => {
+                st.making.known.insert(e, Some(k));
+                self.dirty |= topic::VIEW;
+            }
+            Msg::Downloaded(f) => self.downloaded(f),
+            Msg::Converting(run, v) => {
+                if let Some(b) = st.making.busy.as_mut().filter(|_| run == st.making.run) {
+                    b.1 = v;
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Msg::Converted(run, c) => self.converted(run, c),
             Msg::Release(a) => self.newest(a),
             Msg::Fetched(v) => {
                 if st.update.busy() {
@@ -1328,6 +1386,9 @@ impl App {
                 let units = (s.m.w as f32 / s.scale, s.m.h as f32 / s.scale);
                 let (x, y, m, at) = (x as f32 / s.scale, y as f32 / s.scale, s.m.id, crate::desk::stand(units));
                 let Some((a, r)) = crate::desk::hit_group(&self.st, units, x, y, right) else { return };
+                if matches!(&a, Act::Toggle(w) if self.taps_shut(w, m)) {
+                    return;
+                }
                 self.act(a, At { monitor: m, slot: Slot::Pop, from: r.offset(at.0, at.1), x: x + at.0, y: y + at.1 });
             }
             Msg::Widget((_, _, true)) => {}
@@ -1335,7 +1396,13 @@ impl App {
                 let Some(s) = self.screens.first() else { return };
                 let (x, y, m) = (x as f32 / s.scale, y as f32 / s.scale, s.m.id);
                 match crate::desk::hit(&self.st, x, y) {
-                    Some(Act::Open(what)) => self.open(what, Some(m), None),
+                    Some(Act::Open(what)) => {
+                        let from = matches!(what, What::Widget(_)).then(|| crate::desk::load_place(&self.st, (s.m.x, s.m.y, s.m.w, s.m.h), s.scale)).flatten();
+                        let what = self.st.placed(what);
+                        if !self.taps_shut(&what, m) {
+                            self.open(what, Some(m), from)
+                        }
+                    }
                     Some(a) => self.act(a, self.keyboard()),
                     None => {}
                 }
@@ -1590,10 +1657,18 @@ impl App {
             taskbar::give_back(Duration::ZERO);
             self.st.tray.clear();
         }
+        self.downloads();
         self.desk_icons();
         self.reserve();
     }
     /// Groups stand where Windows has its icons.
+    fn downloads(&mut self) {
+        if self.st.cfg.home.downloads && !std::mem::replace(&mut self.downloads_watched, true) {
+            if let Some(d) = os::apps::downloads() {
+                os::apps::watch_arrivals(d, self.link.post(Msg::Downloaded));
+            }
+        }
+    }
     fn desk_icons(&mut self) {
         let on = self.st.cfg.look.desk_groups;
         if on && !std::mem::replace(&mut self.desk_watched, true) {
@@ -1733,7 +1808,7 @@ impl App {
             let seen = crate::desk::seen(&self.st, (s.m.x, s.m.y, s.m.w, s.m.h), s.scale, over);
             if seen != self.st.on_desk {
                 self.st.on_desk = seen;
-                self.dirty |= topic::CLOCK | topic::WEATHER | topic::POWER | topic::MEDIA;
+                self.dirty |= topic::CLOCK | topic::WEATHER | topic::POWER | topic::MEDIA | topic::STATS;
             }
         }
         let front_is_game = !covered.is_empty() && {
@@ -2005,6 +2080,7 @@ impl App {
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
+        self.in_use = false;
         self.dirty |= topic::VIEW;
     }
     /// The pointer opens what the pill has, and takes it away again when it leaves.
@@ -2046,9 +2122,14 @@ impl App {
             }
             What::Calendar => (self.st.day, self.st.month, self.st.pull, self.st.glide) = (self.st.today(), true, 0.0, None),
             What::Home => {
-                self.st.day = self.st.today();
+                (self.st.day, self.st.pull, self.st.glide) = (self.st.today(), 0.0, None);
                 self.st.now = util::local_now();
                 self.st.leaf = crate::views::island::first(&self.st);
+                self.st.making.unread = false;
+                self.unmark();
+                self.st.making.there = self.st.converts() && jobs::has_filee();
+                // By now there may be an engine for what had nothing on offer.
+                self.st.making.known.retain(|_, k| k.as_ref().is_none_or(|k| !k.targets.is_empty()));
                 self.st.ask.unread = false;
                 if self.st.cfg.home.pages {
                     let _ = self.to.light.send(power::Cmd::Refresh);
@@ -2096,6 +2177,7 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        self.unmark();
         if p.what == What::Switcher {
             self.clear_switch();
         }
@@ -2154,7 +2236,17 @@ impl App {
     }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
-        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)) | (What::Drawer(_), What::Drawer(_)))))
+        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && same(&p.what, w))
+    }
+    /// Something on the desktop was clicked that opens this. If it is open already, the click closes it, or has done so:
+    /// the desktop was in front before the button was up again.
+    fn taps_shut(&mut self, w: &What, monitor: isize) -> bool {
+        let gone = self.gone.take();
+        if self.is_open(w, monitor) {
+            self.close(true);
+            return true;
+        }
+        self.shown.panel.is_none() && gone.is_some_and(|(was, m, at)| m == monitor && same(&was, w) && at.elapsed() < TAP)
     }
 
     // Things that happen to the user.
@@ -2502,6 +2594,7 @@ impl App {
         if matches!(self.panel(), Some(What::Group(id)) if self.st.group(*id).is_none()) {
             self.close(true);
         }
+        self.downloads();
         if was.look.desk_groups != now.look.desk_groups {
             self.desk_icons();
         }
@@ -2585,7 +2678,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
-        if let Some(a) = self.asking.take() {
+        for a in [self.asking.take(), self.converting.take()].into_iter().flatten() {
             a.stop();
         }
         self.screen_time();
@@ -2633,6 +2726,13 @@ pub fn start(run: Run) -> Result<()> {
 
 fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BANDS]) -> Option<[f32; os::audio::BANDS]> {
     (listening && playing).then_some(incoming)
+}
+
+/// How long a click on the desktop may take, from closing a panel to letting go of the button.
+const TAP: Duration = Duration::from_millis(700);
+/// Whether these are the same panel, whatever page of it.
+fn same(a: &What, b: &What) -> bool {
+    a == b || matches!((a, b), (What::Quick(_), What::Quick(_)) | (What::Drawer(_), What::Drawer(_)))
 }
 
 #[cfg(test)]

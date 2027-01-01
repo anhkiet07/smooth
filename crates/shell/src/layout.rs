@@ -41,8 +41,18 @@ fn dock(items: &[Item<Island>], width: f32) -> Vec<Placed<Island>> {
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let cfg = &st.cfg.bar;
     let apart = cfg.pill_apart();
-    let order: Vec<Island> =
-        cfg.order.iter().copied().filter(|i| !(apart && *i == Island::Pill || (cfg.tray_joined || cfg.rests()) && *i == Island::Tray || *i == Island::Status && bar::at_rest(st))).collect();
+    let told = st.seen(ctx.monitor).load;
+    let order: Vec<Island> = cfg
+        .order
+        .iter()
+        .copied()
+        .filter(|i| {
+            !(apart && *i == Island::Pill
+                || (cfg.tray_joined || cfg.rests()) && *i == Island::Tray
+                || *i == Island::Status && bar::at_rest(st)
+                || told && matches!(i, Island::Cpu | Island::Memory | Island::Disk))
+        })
+        .collect();
     // What the others are arranged around.
     let heart = if apart { Island::Apps } else { Island::Pill };
     let mid = order.iter().position(|i| *i == heart).unwrap_or(0);

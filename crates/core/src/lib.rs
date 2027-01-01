@@ -17,6 +17,7 @@ pub mod layout;
 pub mod looks;
 pub mod lyrics;
 pub mod month;
+pub mod orders;
 pub mod quickadd;
 pub mod release;
 pub mod removal;

@@ -473,6 +473,9 @@ fn rows(l: &mut List, p: Page) {
         Page::Ai => {
             if cfg.home.pages {
                 l.toggle(tr("Ask Claude in the pill"), tr("Through Claude Code, with the limits of your plan"), cfg.ai.ask, |c| c.ai.ask ^= true);
+                if cfg.ai.ask {
+                    l.toggle(tr("Let Claude operate Smooth"), tr("Timers, to-dos, calendar, sound, look and apps, when you ask for it"), cfg.ai.operate, |c| c.ai.operate ^= true);
+                }
             }
             l.section(tr("Where the numbers come from"));
             match st.found.t3 {

@@ -454,25 +454,26 @@ impl Asking {
     }
 }
 /// Asks Claude Code, which has no tools here: it sees the question, what was put to it, and nothing else of the computer.
-pub fn ask(link: &Link, run: u64, question: String, with: Vec<ask::Extra>, session: Option<String>) -> Asking {
+pub fn ask(link: &Link, run: u64, question: String, with: Vec<ask::Extra>, session: Option<String>, operate: bool) -> Asking {
     let (link, asking) = (link.clone(), Asking::default());
     let mine = asking.clone();
     thread("ask", move || {
-        let why = answer(&link, run, &question, &with, session, &mine).err().unwrap_or_default();
+        let why = answer(&link, run, &question, &with, session, operate, &mine).err().unwrap_or_default();
         // It has no meaning once the answer is complete.
         link.send(Msg::Answer(run, Step::Failed(why)));
     });
     asking
 }
-fn answer(link: &Link, run: u64, question: &str, with: &[ask::Extra], session: Option<String>, asking: &Asking) -> Result<(), String> {
+fn answer(link: &Link, run: u64, question: &str, with: &[ask::Extra], session: Option<String>, operate: bool, asking: &Asking) -> Result<(), String> {
     let exe = claude_code().ok_or(tr("Claude Code was not found on this computer"))?;
     let words = if with.is_empty() { question.to_string() } else { crate::extras::message(question, with)? };
     // Nothing is in this folder, so it reads no notes of a project.
     let dir = data_dir().join("claude");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let manner = if operate { format!("{}\n\n{}", ask::MANNER, smooth_core::orders::manner(os::util::local_now())) } else { ask::MANNER.into() };
     let mut c = Command::new(exe);
     c.args(["-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--model", "sonnet"]);
-    c.args(["--system-prompt", ask::MANNER, "--output-format", "stream-json", "--include-partial-messages", "--verbose"]);
+    c.args(["--system-prompt", &manner, "--output-format", "stream-json", "--include-partial-messages", "--verbose"]);
     if !with.is_empty() {
         c.args(["--input-format", "stream-json"]);
     }

@@ -1180,13 +1180,13 @@ pub fn talk(ui: &mut Ui, draw: bool) -> f32 {
         }
         y = b.bottom() + 10.0;
         let last = i + 1 == st.ask.said.len();
-        if last && st.ask.busy && s.answer.trim().is_empty() {
+        let words = smooth_core::ask::plain(&s.answer);
+        if last && st.ask.busy && words.is_empty() {
             if draw {
                 ui.text(tr("Claude is thinking…"), rect(4.0, y, w, 22.0), 14.5, 600, c.accent);
             }
             y += 22.0;
         } else {
-            let words = smooth_core::ask::plain(&s.answer);
             let r = rect(4.0, y, w * 0.92, ui.p.height(&words, SIZE, 400, w * 0.92).ceil());
             if draw {
                 ui.para(&words, r, SIZE, if s.failed { c.warn } else { c.text });
@@ -1194,6 +1194,20 @@ pub fn talk(ui: &mut Ui, draw: bool) -> f32 {
                 (spot.detail, spot.tip) = (tr("Copy").into(), Some(tr("Copy").into()));
             }
             y += r.h;
+        }
+        for (words, ok) in &s.done {
+            y += 6.0;
+            let wide = (ui.p.measure(words, 12.5, 600) + 42.0).min(w * 0.92).ceil();
+            if draw {
+                let b = rect(2.0, y, wide, 28.0);
+                let col = if *ok { c.good } else { c.warn };
+                ui.p.fill(b, 14.0, col.alpha(0.16));
+                let mut r = b.inset(11.0, 0.0);
+                ui.p.icon(if *ok { g::CHECK } else { g::CLOSE }, r.cut_left(14.0), 11.0, col);
+                r.cut_left(6.0);
+                ui.text(words, r, 12.5, 600, c.text);
+            }
+            y += 28.0;
         }
         y += if last { 4.0 } else { 14.0 };
     }

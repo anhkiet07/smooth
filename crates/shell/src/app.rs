@@ -1315,9 +1315,13 @@ impl App {
                 if over {
                     self.asking = None;
                     self.after(Tick::Limits, 0);
+                    self.obey();
                     if self.panel() != Some(&What::Home) || crate::views::island::leaf(&self.st) != Leaf::Claude {
                         self.st.ask.unread = true;
-                        let words = self.st.ask.said.last().map(|s| smooth_core::ask::plain(&s.answer)).unwrap_or_default();
+                        let mut words = self.st.ask.said.last().map(|s| smooth_core::ask::plain(&s.answer)).unwrap_or_default();
+                        if words.is_empty() {
+                            words = self.st.ask.said.last().map(|s| s.done.iter().map(|d| d.0.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+                        }
                         self.say("Claude", &words);
                         if let Some(t) = &mut self.st.toast {
                             t.to = To::Claude;

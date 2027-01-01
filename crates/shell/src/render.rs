@@ -171,7 +171,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "home" => What::Home,
-        "leaf-claude" | "leaf-claude-thinking" | "leaf-claude-new" | "leaf-claude-long" | "leaf-claude-with" | "leaf-claude-file" | "leaf-claude-over" => {
+        "leaf-claude" | "leaf-claude-thinking" | "leaf-claude-new" | "leaf-claude-long" | "leaf-claude-with" | "leaf-claude-file" | "leaf-claude-over" | "leaf-claude-do" => {
             st.cfg.ai.height = if name == "leaf-claude-long" { 640.0 } else { 0.0 };
             (st.cfg.home.pages, st.cfg.bar.pill, st.cfg.ai.ask, st.leaf, st.field) = (true, PillAt::Top, true, Leaf::Claude, Some(Field::Ask));
             let said = |question: &str, answer: &str| Said { question: question.into(), answer: answer.into(), ..Default::default() };
@@ -185,6 +185,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     said("How far away is the moon?", "About 384,400 km on average. It comes as near as 363,300 km and goes as far as 405,500 km."),
                     said("And how long does its light take to get here?", "Around 1.3 seconds."),
                 ];
+            }
+            if name == "leaf-claude-do" {
+                st.ask.said = vec![said("Remind me in ten minutes, and put the dentist on Monday at 15:30", "The timer runs, and the dentist is in your calendar.\n@smooth timer 600")];
+                st.ask.said[0].done =
+                    vec![(format!("{}: {}", tr("Timer"), smooth_core::i18n::exact(600)), true), (format!("{}: Dentist", tr("Calendar")), true), (tr("Could not be done").into(), false)];
             }
             if name == "leaf-claude-file" {
                 st.ask.said[1].with = files();

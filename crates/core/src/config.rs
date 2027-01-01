@@ -515,6 +515,8 @@ pub struct Ai {
     pub warn: bool,
     /// Questions to Claude Code on a page of the pill's panel.
     pub ask: bool,
+    /// Claude may set timers, add to-dos and change a few settings when the user asks for that there.
+    pub operate: bool,
     /// How tall that page is; 0 leaves it to what is on it.
     pub height: f32,
     /// By account. For the others see `usage::seats`.
@@ -649,6 +651,7 @@ impl Default for Ai {
             detail: Detail::Rings,
             warn: true,
             ask: false,
+            operate: false,
             height: 0.0,
             accounts: BTreeMap::new(),
         }

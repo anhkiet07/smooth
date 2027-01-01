@@ -9,6 +9,7 @@ use smooth_core::ask::Said;
 use smooth_core::config::{Island, PillOpens};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
+use smooth_core::orders::Order;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
@@ -736,8 +737,116 @@ impl App {
         (a.run, a.busy) = (a.run + 1, true);
         let with = std::mem::take(&mut a.with);
         a.said.push(Said { question: question.clone(), with: with.clone(), ..Default::default() });
-        self.asking = Some(jobs::ask(&self.link, a.run, question, with, a.session.clone()));
+        self.asking = Some(jobs::ask(&self.link, a.run, question, with, a.session.clone(), self.st.cfg.ai.operate));
         self.dirty |= topic::VIEW;
+    }
+    /// Carry out what Claude ordered with its last answer, and note below it what came of that.
+    pub fn obey(&mut self) {
+        let Some(last) = self.st.ask.said.last().filter(|s| !s.failed && self.st.cfg.ai.operate) else { return };
+        let files = self.st.ask.said.iter().any(|s| !s.with.is_empty());
+        let mut done = vec![];
+        for o in smooth_core::orders::orders(&last.answer) {
+            let o = o.filter(|o| !files || o.harmless());
+            done.push(o.and_then(|o| self.order(o)).map_or_else(|| (tr("Could not be done").into(), false), |words| (words, true)));
+        }
+        if let Some(s) = self.st.ask.said.last_mut() {
+            s.done = done;
+        }
+        self.dirty |= topic::VIEW;
+    }
+    /// Does it and says what that was. `None`: it is not possible here.
+    fn order(&mut self, o: Order) -> Option<String> {
+        let switch = |on: bool| if on { tr("On") } else { tr("Off") };
+        let share = |v: f32| smooth_core::i18n::percent((v * 100.0).round());
+        let at = self.keyboard();
+        Some(match o {
+            Order::Timer(s) => {
+                self.act(Act::Timer(s), at);
+                format!("{}: {}", tr("Timer"), smooth_core::i18n::exact(s))
+            }
+            Order::Focus => {
+                self.act(Act::Focus, at);
+                tr("Focus").into()
+            }
+            Order::TimerStop => {
+                self.st.timer.as_ref()?;
+                self.act(Act::TimerStop, at);
+                format!("{}: {}", tr("Timer"), tr("Stop"))
+            }
+            Order::Dark(dark) => {
+                use smooth_core::config::Theme;
+                self.set(|c| c.look.theme = if dark { Theme::Dark } else { Theme::Light });
+                format!("{}: {}", tr("Theme"), if dark { tr("Dark") } else { tr("Light") })
+            }
+            Order::Volume(v) => {
+                self.slide_to(&Slide::Volume, v);
+                format!("{}: {}", tr("Volume"), share(v))
+            }
+            Order::Mute(on) => {
+                if self.st.sound.muted != on {
+                    self.act(Act::Mute, at);
+                }
+                if on { tr("Mute") } else { tr("Unmute") }.into()
+            }
+            Order::Brightness(v) => {
+                let here = self.here();
+                let screen = self.st.screens.iter().find(|s| s.monitor == here).or(self.st.screens.first())?.monitor;
+                // All the way down there would be nothing to see any more.
+                let v = v.max(0.05);
+                self.slide_to(&Slide::Brightness(screen), v);
+                format!("{}: {}", tr("Brightness"), share(v))
+            }
+            Order::Quiet(on) => {
+                self.set(|c| c.alerts.do_not_disturb = on);
+                format!("{}: {}", tr("Quiet"), switch(on))
+            }
+            Order::Bluetooth(on) => {
+                self.st.net.bluetooth?;
+                self.act(Act::Bluetooth(on), at);
+                format!("Bluetooth: {}", switch(on))
+            }
+            Order::Play(on) => {
+                if self.st.track.as_ref()?.playing != on {
+                    self.act(Act::Media(media::Cmd::Toggle), at);
+                }
+                if on { tr("Play") } else { tr("Pause") }.into()
+            }
+            Order::Next => {
+                self.st.track.as_ref().filter(|t| t.can_next)?;
+                self.act(Act::Media(media::Cmd::Next), at);
+                tr("Next").into()
+            }
+            Order::Previous => {
+                self.st.track.as_ref().filter(|t| t.can_prev)?;
+                self.act(Act::Media(media::Cmd::Prev), at);
+                tr("Previous").into()
+            }
+            Order::Todo(day, text) => {
+                let words = format!("{}: {text}", tr("Add a to-do"));
+                self.st.todos.push(Todo { text, done: false, day });
+                self.todos_changed();
+                words
+            }
+            Order::Ticked(text) => {
+                let open: Vec<usize> = (0..self.st.todos.len()).filter(|i| !self.st.todos[*i].done).collect();
+                let i = open[smooth_core::orders::called(open.iter().map(|i| self.st.todos[*i].text.as_str()), &text)?];
+                self.act(Act::TodoDone(i), at);
+                format!("{}: {}", tr("Done"), self.st.todos[i].text)
+            }
+            Order::Event(start, title) => {
+                let (day, time) = (smooth_core::date::Date::of(start), self.st.clock(smooth_core::date::minutes(start)));
+                let words = format!("{}: {title}, {} {time}", tr("Calendar"), smooth_core::i18n::long_date(day));
+                self.st.own.push(OwnEvent { title, start });
+                self.events_changed();
+                words
+            }
+            Order::App(name) => {
+                let i = smooth_core::orders::called(self.st.apps.iter().map(|a| a.name.as_str()), &name)?;
+                let (id, name) = (self.st.apps[i].id.clone(), self.st.apps[i].name.clone());
+                self.launch(id, false);
+                format!("{}: {name}", tr("Open"))
+            }
+        })
     }
     /// What was said so far stays. A question nothing was said to goes back to where it was written.
     fn stop_asking(&mut self) {

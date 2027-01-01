@@ -14,6 +14,8 @@ pub struct Said {
     pub with: Vec<Extra>,
     pub answer: String,
     pub failed: bool,
+    /// What was done in Smooth because of it, and whether that worked.
+    pub done: Vec<(String, bool)>,
 }
 
 /// Something that goes along with a question.
@@ -138,15 +140,17 @@ pub fn step(line: &str, now: i64) -> Option<Step> {
     }
 }
 
-/// The answer without the marks of Markdown, should there be some all the same.
+/// The answer without the marks of Markdown, should there be some all the same, and without orders to Smooth.
 pub fn plain(answer: &str) -> String {
-    let lines = answer.trim().lines().filter(|l| !l.trim_start().starts_with("```"));
+    let all = answer.trim();
+    let n = all.lines().count();
+    let lines = all.lines().enumerate().filter(|(i, l)| !l.trim_start().starts_with("```") && !crate::orders::hidden(l, i + 1 == n)).map(|l| l.1);
     let line = |l: &str| {
         let title = l.trim_start_matches('#');
         let l = if title.len() < l.len() && title.starts_with(' ') { title.trim_start() } else { l };
         l.replace("**", "")
     };
-    lines.map(line).collect::<Vec<_>>().join("\n")
+    lines.map(line).collect::<Vec<_>>().join("\n").trim_end().into()
 }
 
 #[cfg(test)]
@@ -202,5 +206,6 @@ mod tests {
     #[test]
     fn marks_are_left_out() {
         assert_eq!(plain("## Title\n**Bold** and #tag\n```rust\nlet a = 1;\n```\n"), "Title\nBold and #tag\nlet a = 1;");
+        assert_eq!(plain("Done.\n\n@smooth timer 60\n@smo"), "Done.");
     }
 }

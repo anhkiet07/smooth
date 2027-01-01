@@ -108,22 +108,26 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
     ui.text(title, h, 15.0, 600, ui.c.text);
 }
 
-/// A wide tile: the left part switches, the arrow leads further.
+/// A wide tile. One that leads further does so wherever it is clicked, and only its icon switches: that is not hit by
+/// accident. Without that, all of it switches.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>) {
     let c = ui.c;
     ui.p.fill(r, 17.0, if on { c.accent.alpha(0.24) } else { c.card });
-    let s = ui.spot(r, &format!("{title}: {sub}"), 17.0, act);
-    s.role = Role::Toggle(on);
     let mut a = r.inset(11.0, 0.0);
     let i = a.cut_left(36.0).center(36.0, 36.0);
+    let label = format!("{title}: {sub}");
+    let leads = more.is_some();
+    if let Some(m) = more {
+        ui.spot(r, &format!("{label}, {}", tr("more")), 17.0, m);
+    }
+    let (q, round) = if leads { (i.inset(-3.0, -3.0), 21.0) } else { (r, 17.0) };
+    ui.spot(q, &label, round, act).role = Role::Toggle(on);
     ui.p.circle(i.cx(), i.cy(), 18.0, if on { c.accent } else { c.track });
     ui.p.icon(glyph, i, 16.0, if on { c.on_accent } else { c.text });
     a.cut_left(10.0);
-    if let Some(m) = more {
-        let b = a.cut_right(22.0);
-        ui.p.icon(g::RIGHT, b, 11.0, c.dim);
-        ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &format!("{title}: {}", tr("more")), 17.0, m);
+    if leads {
+        ui.p.icon(g::RIGHT, a.cut_right(22.0), 11.0, c.dim);
     }
     ui.text(title, rect(a.x, a.cy() - 18.0, a.w, 18.0), 13.0, 600, c.text);
     ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, c.dim);
@@ -426,14 +430,34 @@ pub fn body(ui: &mut Ui, q: Quick) {
         }
         Quick::Bluetooth => {
             for d in &st.net.devices {
-                let mut r = a.cut_top(48.0).inset(12.0, 2.0);
+                let r = a.cut_top(48.0).inset(0.0, 2.0);
+                let busy = d.id.is_some() && st.net.linking == d.id;
+                if let Some(id) = d.id.filter(|_| !d.connected && !busy) {
+                    ui.spot(r, &format!("{}: {}", tr("Connect"), d.name), 12.0, Act::Link(id, true));
+                }
+                let mut r = r.inset(12.0, 0.0);
                 ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent } else { c.dim });
                 r.cut_left(12.0);
+                // Letting go has a button of its own, so that nobody does it by accident.
+                if let Some(id) = d.id.filter(|_| d.connected && !busy) {
+                    let words = tr("Disconnect");
+                    let w = ui.p.measure(words, 13.0, 600) + 28.0;
+                    ui.button(r.cut_right(w).center(w, 32.0), None, words, Kind::Normal, Act::Link(id, false)).label = format!("{words}: {}", d.name);
+                    r.cut_right(8.0);
+                }
                 if let Some(b) = d.battery {
                     ui.right(&smooth_core::i18n::percent(b), r.cut_right(44.0), 12.5, 600, c.dim);
                 }
                 ui.text(&d.name, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                ui.text(if d.connected { tr("Connected") } else { tr("Paired") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+                let (words, color) = match d.connected {
+                    true if busy => (tr("Disconnecting…"), c.accent),
+                    false if busy => (tr("Connecting…"), c.accent),
+                    true => (tr("Connected"), c.dim),
+                    false if d.id.is_some() && st.net.unlinked == d.id => (tr("Could not connect"), c.warn),
+                    false if d.id.is_some() => (tr("Click to connect"), c.dim),
+                    false => (tr("Connects by itself when used"), c.dim),
+                };
+                ui.text(words, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, color);
             }
         }
         Quick::Sound => {

@@ -6,10 +6,12 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
 use windows::core::*;
-use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
+use windows::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPKEY_Device_FriendlyName};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::KernelStreaming::*;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
 use windows::Win32::System::Com::*;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -141,6 +143,40 @@ fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
         }
         Ok(out)
     }
+}
+
+/// Inputs and outputs with the thing they are part of, whether that is connected or not.
+fn parts(e: &IMMDeviceEnumerator) -> Result<Vec<(u128, IMMDevice)>> {
+    unsafe {
+        let c = e.EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0))?;
+        let key = PROPERTYKEY { fmtid: DEVPKEY_Device_ContainerId.fmtid, pid: DEVPKEY_Device_ContainerId.pid };
+        let whole = |d: &IMMDevice| -> Result<u128> { Ok(PropVariantToGUID(&d.OpenPropertyStore(STGM_READ)?.GetValue(&key)?)?.to_u128()) };
+        Ok((0..c.GetCount()?).filter_map(|i| c.Item(i).ok()).filter_map(|d| Some((whole(&d).ok()?, d))).collect())
+    }
+}
+/// The things, by container, that sound goes to or comes from.
+pub(crate) fn things() -> Vec<u128> {
+    enumerator().and_then(|e| parts(&e)).unwrap_or_default().into_iter().map(|p| p.0).collect()
+}
+/// Connect a paired Bluetooth headset or speaker, or let go of it, as the button in Windows' settings does. Returns
+/// whether anything took the request; what comes of it shows later.
+pub(crate) fn link(thing: u128, on: bool) -> bool {
+    let ask = |e: &IMMDeviceEnumerator, d: &IMMDevice| -> Result<()> {
+        unsafe {
+            // The driver behind the output, not the output itself, knows about Bluetooth.
+            let behind = d.Activate::<IDeviceTopology>(CLSCTX_ALL, None)?.GetConnector(0)?.GetDeviceIdConnectedTo()?;
+            let behind = e.GetDevice(&HSTRING::from(take(behind)))?;
+            let driver: IKsControl = behind.Activate(CLSCTX_ALL, None)?;
+            let what = if on { KSPROPERTY_ONESHOT_RECONNECT } else { KSPROPERTY_ONESHOT_DISCONNECT };
+            let p = KSIDENTIFIER { Anonymous: KSIDENTIFIER_0 { Anonymous: KSIDENTIFIER_0_0 { Set: KSPROPSETID_BtAudio, Id: what.0 as u32, Flags: KSPROPERTY_TYPE_GET } } };
+            let mut n = 0;
+            driver.KsProperty(&p, size_of::<KSIDENTIFIER>() as u32, std::ptr::null_mut(), 0, &mut n)
+        }
+    };
+    let Ok(e) = enumerator() else { return false };
+    let mine = parts(&e).unwrap_or_default().into_iter().filter(|p| p.0 == thing);
+    // Music and calls are separate connections: ask for each of them.
+    mine.filter(|p| ask(&e, &p.1).is_ok()).count() > 0
 }
 
 type Control = (IAudioSessionControl2, ISimpleAudioVolume, String);

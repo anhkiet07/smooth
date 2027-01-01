@@ -28,6 +28,8 @@ pub struct Bluetooth {
     pub name: String,
     pub connected: bool,
     pub battery: Option<u8>,
+    /// What to call it by to connect it. `None`: it can only do so itself, like a mouse.
+    pub id: Option<u128>,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
@@ -47,6 +49,25 @@ pub struct Net {
     /// The network that could not be joined last time.
     pub failed: Option<String>,
     pub devices: Vec<Bluetooth>,
+    /// The Bluetooth device that is being connected, or let go of.
+    pub linking: Option<u128>,
+    /// The one with which that did not work.
+    pub unlinked: Option<u128>,
+}
+impl Net {
+    /// Whether the attempt is over: the device is as it was wanted, or there was no more time for it.
+    fn linked(&mut self, id: u128, on: bool, left: u8) -> bool {
+        // Something else has been asked for since.
+        if self.linking != Some(id) {
+            return true;
+        }
+        let done = self.devices.iter().any(|d| d.id == Some(id) && d.connected == on);
+        if done || left == 0 {
+            self.linking = None;
+            self.unlinked = (!done).then_some(id);
+        }
+        done || left == 0
+    }
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -58,6 +79,10 @@ pub enum Cmd {
     Devices,
     WifiPower(bool),
     BluetoothPower(bool),
+    /// Connect this Bluetooth device, or let go of it.
+    Link(u128, bool),
+    /// See whether that has worked; so many looks are left.
+    Linked(u128, bool, u8),
     Connect(String, Option<String>),
     /// See whether joining this network has worked; so many looks are left, and whether to forget on failure.
     Check(String, u8, bool),
@@ -287,22 +312,25 @@ fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: D
 
 fn paired() -> Vec<Bluetooth> {
     const CONNECTED: &HSTRING = h!("System.Devices.Aep.IsConnected");
+    const WHOLE: &HSTRING = h!("System.Devices.Aep.ContainerId");
     const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
+    let sounds = crate::audio::things();
     let ask = |selector: Result<HSTRING>| -> Result<Vec<Bluetooth>> {
-        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone()].into();
+        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone(), WHOLE.clone()].into();
         let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &props)?.join()?;
         Ok(all
             .into_iter()
             .filter_map(|d| {
                 let on = d.Properties().ok()?.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
-                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None })
+                let id = d.Properties().ok()?.Lookup(WHOLE).ok().and_then(|v| v.cast::<windows::Foundation::IReference<GUID>>().ok()?.Value().ok()).map(|g| g.to_u128());
+                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None, id: id.filter(|i| sounds.contains(i)) })
             })
             .collect())
     };
     let mut out = ask(BluetoothDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default();
     for d in ask(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default() {
         match out.iter_mut().find(|o| o.name == d.name) {
-            Some(o) => o.connected |= d.connected,
+            Some(o) => (o.connected, o.id) = (o.connected | d.connected, o.id.or(d.id)),
             None => out.push(d),
         }
     }
@@ -431,7 +459,25 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                     }
                 }
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
-                Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
+                Cmd::BluetoothPower(on) => {
+                    (net.linking, net.unlinked) = (None, None);
+                    power(RadioKind::Bluetooth, on);
+                }
+                Cmd::Link(id, on) => {
+                    (net.linking, net.unlinked) = (Some(id), None);
+                    let tx = own.clone();
+                    // It may take its time to answer.
+                    crate::util::thread("bluetooth", move || {
+                        let looks = if crate::audio::link(id, on) { 14 } else { 0 };
+                        let _ = tx.send(Cmd::Linked(id, on, looks));
+                    });
+                }
+                Cmd::Linked(id, on, left) => {
+                    net.devices = paired();
+                    if !net.linked(id, on, left) {
+                        later(&own, 800, Cmd::Linked(id, on, left - 1));
+                    }
+                }
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
                     match Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref())) {
@@ -514,6 +560,30 @@ mod tests {
         assert_eq!(l.came(s("3"), s("")), None);
         assert_eq!((l.went("1"), l.went("1"), l.went("3")), (Some(s("Headphones")), None, None));
         assert_eq!(l.came(s("1"), s("Headphones")), Some(s("Headphones")));
+    }
+    #[test]
+    fn a_device_is_waited_for_until_it_is_there_or_time_is_up() {
+        let of = |connected| vec![Bluetooth { name: "Headphones".into(), connected, battery: None, id: Some(7) }];
+        let mut n = Net { linking: Some(7), devices: of(false), ..Default::default() };
+        assert!(!n.linked(7, true, 3) && n.linking == Some(7));
+        assert!(n.linked(7, true, 0) && n.linking.is_none() && n.unlinked == Some(7));
+        let mut n = Net { linking: Some(7), devices: of(true), ..Default::default() };
+        assert!(n.linked(7, true, 3) && n.linking.is_none() && n.unlinked.is_none());
+        // Another one was chosen meanwhile.
+        let mut n = Net { linking: Some(8), devices: of(false), ..Default::default() };
+        assert!(n.linked(7, true, 0) && n.linking == Some(8) && n.unlinked.is_none());
+    }
+    /// Asks what is connected already to connect, which changes nothing.
+    #[test]
+    #[ignore = "asks the Bluetooth of this computer"]
+    fn links() {
+        crate::util::thread("test", || {
+            for d in paired() {
+                let took = d.id.filter(|_| d.connected).map(|i| crate::audio::link(i, true));
+                println!("{d:?} took it: {took:?}");
+            }
+        });
+        std::thread::sleep(Duration::from_secs(6));
     }
     /// `cargo test -p smooth-platform watches -- --ignored --nocapture`
     #[test]

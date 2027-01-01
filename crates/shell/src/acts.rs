@@ -373,6 +373,14 @@ impl App {
             Act::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
+                if on {
+                    self.after(Tick::Rescan, 0);
+                }
+                self.dirty |= topic::NET;
+            }
+            Act::Link(id, on) => {
+                (self.st.net.linking, self.st.net.unlinked) = (Some(id), None);
+                let _ = self.to.net.send(net::Cmd::Link(id, on));
                 self.dirty |= topic::NET;
             }
             Act::Connect(ssid, ask) => {

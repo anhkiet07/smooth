@@ -1,7 +1,7 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
-use smooth_core::ask::{Said, Step};
+use smooth_core::ask::{Extra, Said, Step};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::convert;
@@ -138,6 +138,10 @@ pub struct Ask {
     pub busy: bool,
     /// Nobody has seen the last answer yet.
     pub unread: bool,
+    /// What goes along with the next question.
+    pub with: Vec<Extra>,
+    /// Something is being held over the place that takes it.
+    pub over: bool,
     /// The limits as they were told with an answer.
     pub plan: Option<Plan>,
 }
@@ -330,6 +334,11 @@ pub enum Act {
     /// Forget the conversation and begin another.
     AskNew,
     AskCopy(usize),
+    /// Put this to Claude right away.
+    AskThis(&'static str),
+    /// Take something of the stash along to Claude, and leave something there again.
+    AskAbout(u64),
+    AskWithout(usize),
     /// The lower edge of that page, to pull it longer. A click makes it tall, or as it was.
     Stretch,
     /// What the drawer is held by.
@@ -719,6 +728,20 @@ impl State {
     /// What is chosen in the stash, in the order it has there.
     pub fn marked(&self) -> Vec<u64> {
         self.stash.items.iter().map(|i| i.id).filter(|id| self.marks.contains(id)).collect()
+    }
+    /// What of these Claude can be asked about. A login code is nobody else's business.
+    pub fn extras(&self, ids: &[u64]) -> Vec<Extra> {
+        let of = |id: &u64| match self.stash.get(*id).map(|i| &i.kind) {
+            Some(StashKind::Files(f)) => f.iter().cloned().map(Extra::File).collect(),
+            Some(StashKind::Image(p)) => vec![Extra::File(p.clone())],
+            Some(StashKind::Text(t)) => vec![Extra::Text(t.clone())],
+            _ => vec![],
+        };
+        ids.iter().flat_map(of).collect()
+    }
+    /// Whether there is a Claude to ask.
+    pub fn asks(&self) -> bool {
+        self.cfg.home.pages && self.cfg.ai.ask
     }
     /// What is meant by something done to this one: as in a folder, all that is chosen if it is among them.
     pub fn together(&self, id: u64) -> Vec<u64> {

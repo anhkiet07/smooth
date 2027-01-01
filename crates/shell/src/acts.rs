@@ -206,6 +206,17 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::Ask => self.submit(Field::Ask),
+            Act::AskThis(s) => self.ask(tr(s).into()),
+            Act::AskAbout(id) => {
+                let all = self.st.extras(&self.st.together(id));
+                self.hand_over(all);
+            }
+            Act::AskWithout(i) => {
+                if i < self.st.ask.with.len() {
+                    self.st.ask.with.remove(i);
+                }
+                self.dirty |= topic::VIEW;
+            }
             Act::AskStop => self.stop_asking(),
             Act::AskNew => {
                 self.stop_asking();
@@ -637,11 +648,7 @@ impl App {
                     return;
                 }
                 clear(self);
-                let a = &mut self.st.ask;
-                (a.run, a.busy) = (a.run + 1, true);
-                a.said.push(Said { question: text.clone(), ..Default::default() });
-                self.asking = Some(jobs::ask(&self.link, a.run, text, a.session.clone()));
-                self.dirty |= topic::VIEW;
+                self.ask(text);
             }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
@@ -720,6 +727,18 @@ impl App {
             Field::Name | Field::Font | Field::Github | Field::Group => self.set_field(None),
         }
     }
+    /// Put a question to Claude, with all that is there for it.
+    fn ask(&mut self, question: String) {
+        let a = &mut self.st.ask;
+        if a.busy {
+            return;
+        }
+        (a.run, a.busy) = (a.run + 1, true);
+        let with = std::mem::take(&mut a.with);
+        a.said.push(Said { question: question.clone(), with: with.clone(), ..Default::default() });
+        self.asking = Some(jobs::ask(&self.link, a.run, question, with, a.session.clone()));
+        self.dirty |= topic::VIEW;
+    }
     /// What was said so far stays. A question nothing was said to goes back to where it was written.
     fn stop_asking(&mut self) {
         let Some(a) = self.asking.take() else { return };
@@ -728,6 +747,9 @@ impl App {
         if let Some(s) = self.st.ask.said.pop_if(|s| s.answer.is_empty()) {
             if self.st.draft(Field::Ask).is_empty() {
                 self.st.drafts.insert(Field::Ask, TextBox::new(&s.question));
+            }
+            if self.st.ask.with.is_empty() {
+                self.st.ask.with = s.with;
             }
         }
         self.dirty |= topic::VIEW | topic::EDIT;

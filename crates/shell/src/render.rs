@@ -5,7 +5,7 @@ use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
-use smooth_core::ask::Said;
+use smooth_core::ask::{Extra, Said};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Agents, Config, Island, PillAt, PillShape};
 use smooth_core::date::Date;
@@ -171,15 +171,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "home" => What::Home,
-        "leaf-claude" | "leaf-claude-thinking" | "leaf-claude-new" | "leaf-claude-long" => {
+        "leaf-claude" | "leaf-claude-thinking" | "leaf-claude-new" | "leaf-claude-long" | "leaf-claude-with" | "leaf-claude-file" | "leaf-claude-over" => {
             st.cfg.ai.height = if name == "leaf-claude-long" { 640.0 } else { 0.0 };
             (st.cfg.home.pages, st.cfg.bar.pill, st.cfg.ai.ask, st.leaf, st.field) = (true, PillAt::Top, true, Leaf::Claude, Some(Field::Ask));
-            let said = |question: &str, answer: &str| Said { question: question.into(), answer: answer.into(), failed: false };
-            if name != "leaf-claude-new" {
+            let said = |question: &str, answer: &str| Said { question: question.into(), answer: answer.into(), ..Default::default() };
+            let files = || vec![Extra::File("C:/Quarterly report.pdf".into()), Extra::File("C:/North entrance.jpg".into()), Extra::Text("Meet at the harbour at nine".into())];
+            if matches!(name, "leaf-claude-with" | "leaf-claude-file") {
+                st.ask.with = files();
+            }
+            st.ask.over = name == "leaf-claude-over";
+            if !matches!(name, "leaf-claude-new" | "leaf-claude-with") {
                 st.ask.said = vec![
                     said("How far away is the moon?", "About 384,400 km on average. It comes as near as 363,300 km and goes as far as 405,500 km."),
                     said("And how long does its light take to get here?", "Around 1.3 seconds."),
                 ];
+            }
+            if name == "leaf-claude-file" {
+                st.ask.said[1].with = files();
             }
             if name == "leaf-claude-thinking" {
                 st.ask.said[1].answer.clear();

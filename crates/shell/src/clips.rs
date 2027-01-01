@@ -11,6 +11,7 @@ use crate::ui::Ui;
 use crate::views::{clips, topic};
 use crate::win;
 use smooth_compose::Bitmap;
+use smooth_core::ask::{Extra, EXTRAS};
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -68,6 +69,7 @@ const BESIDE: f32 = 24.0;
 pub enum Over {
     Convert,
     Bin,
+    Claude,
 }
 
 impl App {
@@ -115,6 +117,19 @@ impl App {
         }
         self.dirty |= topic::VIEW;
     }
+    /// Take these along with the next question to Claude, and go there.
+    pub fn hand_over(&mut self, all: Vec<Extra>) {
+        let with = &mut self.st.ask.with;
+        for x in all {
+            if !with.contains(&x) && with.len() < EXTRAS {
+                with.push(x);
+            }
+        }
+        if self.panel() != Some(&What::Home) {
+            self.open(What::Home, None, None);
+        }
+        self.act(Act::Leaf(Leaf::Claude), self.keyboard());
+    }
     /// Nothing is chosen in the stash any more.
     pub fn unmark(&mut self) {
         if !self.st.marks.is_empty() {
@@ -147,20 +162,22 @@ impl App {
     }
     /// Something hangs on the pointer, or not any more. What it was over until now.
     pub fn hold_over(&mut self, at: Option<(i32, i32)>) -> Option<Over> {
-        let was = match (self.st.making.over, self.st.bin.over) {
-            (true, _) => Some(Over::Convert),
-            (_, true) => Some(Over::Bin),
+        let was = match (self.st.making.over, self.st.bin.over, self.st.ask.over) {
+            (true, ..) => Some(Over::Convert),
+            (_, true, _) => Some(Over::Bin),
+            (.., true) => Some(Over::Claude),
             _ => None,
         };
         let page = at.and_then(|(x, y)| {
             let s = self.screen(self.shown.panel.as_ref().filter(|p| p.what == What::Home)?.monitor)?;
             let (x, y) = s.desktop_point(x, y);
             let p = s.surface(Slot::Bar(Island::Pill))?;
-            Some((x - p.rect.x, y - p.rect.y, p.rect, p.page.out.drop, p.page.out.bin, p.page.out.donut))
+            Some((x - p.rect.x, y - p.rect.y, p.rect, p.page.out.drop, p.page.out.bin, p.page.out.donut, p.page.out.friend))
         });
-        let (mut over, mut aim, mut bin) = (false, None, Bin { near: 0.0, over: false, ..self.st.bin });
+        let (mut over, mut aim, mut claude, mut bin) = (false, None, false, Bin { near: 0.0, over: false, ..self.st.bin });
         let mut left = at.is_some();
-        if let Some((x, y, r, takes, throws, donut)) = page {
+        if let Some((x, y, r, takes, throws, donut, friend)) = page {
+            claude = friend.is_some_and(|r| r.contains(x, y));
             over = self.st.making.busy.is_none() && takes.is_some_and(|r| r.contains(x, y));
             if let Some((cx, cy)) = donut.filter(|_| over) {
                 aim = smooth_core::convert::piece(self.st.choices(&self.st.making.held).0.len(), x - cx, y - cy, crate::views::island::HOLE);
@@ -170,7 +187,11 @@ impl App {
             }
             left = !rect(0.0, 0.0, r.w, r.h).inset(-BESIDE, -BESIDE).contains(x, y);
         }
-        crate::drop::WANTED.store(over || bin.over, std::sync::atomic::Ordering::Relaxed);
+        crate::drop::WANTED.store(over || bin.over || claude, std::sync::atomic::Ordering::Relaxed);
+        if self.st.ask.over != claude {
+            self.st.ask.over = claude;
+            self.dirty |= topic::VIEW;
+        }
         if (self.st.making.over, self.st.making.aim, self.st.bin) != (over, aim, bin) {
             if self.st.making.over != over {
                 let small = over && !self.st.making.held.is_empty();
@@ -683,6 +704,11 @@ impl App {
                 }
             }
             Some(Over::Bin) => self.throw(t.id),
+            Some(Over::Claude) => {
+                let all = self.st.extras(&self.st.together(t.id));
+                self.unmark();
+                self.hand_over(all);
+            }
             None => {}
         }
         self.cancel(Tick::Level);

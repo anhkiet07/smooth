@@ -5,6 +5,7 @@ use super::home::{ago, player_target, transport_keys};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, Painter};
+use smooth_core::ask::{Extra, Way};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::date::{countdown, minutes};
 use smooth_core::i18n::{capital, long_date, month_year, percent, tr, weekday, weekday_short};
@@ -184,6 +185,22 @@ fn head(ui: &mut Ui, mut r: Rect, on: Leaf) {
         if !st.ask.said.is_empty() {
             ui.icon_button(r.cut_right(30.0).center(30.0, 30.0), g::ADD, tr("New conversation"), Act::AskNew).tip = Some(tr("New conversation").into());
         }
+    } else if st.cfg.ai.ask && (st.bin.held || !st.making.held.is_empty()) {
+        // What hangs on the pointer can be handed over here.
+        let words = tr("Ask Claude");
+        let b = r.cut_right(ui.p.measure(words, 13.0, 600) + 58.0);
+        ui.out.friend = Some(b.inset(-4.0, -6.0));
+        ui.p.fill(b, b.h / 2.0, c.accent.alpha(if st.ask.over { 0.45 } else { 0.16 }));
+        ui.p.stroke(b, b.h / 2.0, if st.ask.over { 2.0 } else { 1.0 }, c.accent.alpha(if st.ask.over { 1.0 } else { 0.55 }));
+        let mood = if st.ask.over { Mood::Happy } else { Mood::Curious };
+        let mut b = b.inset(9.0, 0.0);
+        let q = b.cut_left(28.0).center(26.0, 26.0 * bot::SIZE.1 / bot::SIZE.0);
+        ui.p.zoomed(q, q.w / bot::SIZE.0, |p| {
+            bot::body(p, &c, mood);
+            (0..2).for_each(|i| bot::eye(p, &c, mood, i));
+        });
+        b.cut_left(8.0);
+        ui.text(words, b, 13.0, 600, c.text);
     } else if st.cfg.ai.ask {
         let q = r.cut_right(38.0).center(30.0, 30.0 * bot::SIZE.1 / bot::SIZE.0);
         ui.p.zoomed(q, q.w / bot::SIZE.0, |p| {
@@ -792,6 +809,10 @@ fn several(ui: &mut Ui, r: Rect) {
         a.cut_bottom(8.0);
         ui.button(a.cut_bottom(38.0), None, tr("Convert"), Kind::Primary, Act::ConvertPick(first));
     }
+    if st.asks() && !st.extras(&ids).is_empty() {
+        a.cut_bottom(8.0);
+        ui.button(a.cut_bottom(38.0), None, tr("Ask Claude"), Kind::Normal, Act::AskAbout(first));
+    }
     let q = a.center(a.w, 66.0);
     ui.p.icon(g::CHECK, rect(q.x, q.y, q.w, 32.0), 26.0, c.accent);
     ui.center(&tr("{} selected").replace("{}", &ids.len().to_string()), rect(q.x, q.y + 42.0, q.w, 24.0), 15.0, 600, c.text);
@@ -1034,8 +1055,47 @@ fn convert(ui: &mut Ui, r: Rect) {
 // Claude.
 
 /// The conversation; it is painted by `talk`.
+/// What goes along with the next question, and the questions most people have about such things.
+fn along(ui: &mut Ui, mut r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    if !st.ask.busy {
+        for (label, question) in [("Translate", "Translate this into English"), ("Explain", "Explain this"), ("Summarize", "Summarize this")] {
+            let label = tr(label);
+            ui.button(r.cut_right(ui.p.measure(label, 13.0, 600) + 26.0), None, label, Kind::Normal, Act::AskThis(question));
+            r.cut_right(6.0);
+        }
+    }
+    let n = st.ask.with.len();
+    for (i, x) in st.ask.with.iter().enumerate() {
+        let more = format!("+{}", n - i);
+        let spare = if i + 1 < n { 34.0 } else { 0.0 };
+        let name = x.name();
+        let w = (ui.p.measure(&name, 12.0, 400) + 54.0).min(if n == 1 { r.w } else { 150.0 });
+        if w + spare > r.w {
+            return ui.text(&more, r, 12.5, 600, c.dim);
+        }
+        let q = r.cut_left(w);
+        r.cut_left(6.0);
+        ui.p.fill(q, 15.0, c.accent.alpha(0.18));
+        let mut a = q.inset(9.0, 0.0);
+        ui.p.icon(extra(x), a.cut_left(16.0), 12.0, c.accent);
+        a.cut_left(5.0);
+        let b = a.cut_right(16.0);
+        ui.p.icon(g::CLOSE, b, 9.0, c.dim);
+        ui.spot(b.inset(-5.0, 5.0), &format!("{}: {name}", tr("Remove")), 10.0, Act::AskWithout(i));
+        ui.text(&name, a, 12.0, 400, c.text);
+    }
+}
+fn extra(x: &Extra) -> char {
+    match x {
+        Extra::Text(_) => g::TEXT,
+        Extra::File(f) if smooth_core::ask::way(f) == Way::Picture => g::PICTURE,
+        Extra::File(_) => g::FILE,
+    }
+}
 fn claude(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
+    let whole = ui.p.area();
     let now = smooth_platform::util::now();
     let mut side = a.cut_left(118.0);
     a.cut_left(24.0);
@@ -1055,7 +1115,12 @@ fn claude(ui: &mut Ui, mut a: Rect) {
         ui.p.fill(b, 2.0, c.track);
         ui.p.fill(rect(b.x, b.y, b.w * v.clamp(0.0, 1.0), 4.0), 2.0, c.accent);
     }
+    ui.out.friend = Some(whole);
     let mut foot = a.cut_bottom(36.0);
+    if !st.ask.with.is_empty() {
+        a.cut_bottom(8.0);
+        along(ui, a.cut_bottom(30.0));
+    }
     let b = foot.cut_right(36.0);
     foot.cut_right(8.0);
     ui.field(foot, Field::Ask, tr("Ask Claude…"), None, 13.5);
@@ -1069,10 +1134,16 @@ fn claude(ui: &mut Ui, mut a: Rect) {
     let line = a.cut_bottom(14.0);
     let glow = c.accent.alpha(if st.ask.busy { 1.0 } else { 0.35 });
     ui.p.fill_gradient(rect(line.x, line.cy() - 1.0, line.w, 2.0), 1.0, &[(0.0, glow.alpha(0.0)), (0.5, glow), (1.0, glow.alpha(0.0))], true);
+    if st.ask.over {
+        ui.p.fill(a, 18.0, c.accent.alpha(0.16));
+        ui.p.stroke(a.inset(1.0, 1.0), 17.0, 2.0, c.accent);
+        return ui.center(tr("Drop files here"), a, 15.0, 600, c.text);
+    }
     if st.ask.said.is_empty() {
         let q = a.center(a.w, 52.0);
         ui.center(tr("What is on your mind?"), rect(q.x, q.y, q.w, 28.0), 19.0, 600, c.text);
-        ui.center(tr("Claude sees only what you write here"), rect(q.x, q.y + 30.0, q.w, 20.0), 12.5, 400, c.dim);
+        let hint = if st.ask.with.is_empty() { tr("Claude sees only what you write here") } else { tr("What you add is sent to Claude with your question") };
+        ui.center(hint, rect(q.x, q.y + 30.0, q.w, 20.0), 12.5, 400, c.dim);
         return;
     }
     let mut tall = 0.0;
@@ -1088,6 +1159,16 @@ pub fn talk(ui: &mut Ui, draw: bool) -> f32 {
     let w = ui.p.area().w - 10.0;
     let mut y = 2.0;
     for (i, s) in st.ask.said.iter().enumerate() {
+        for x in &s.with {
+            let name = x.name();
+            let wide = ui.p.measure(&name, 12.0, 400).min(w * 0.6).ceil() + 1.0;
+            if draw {
+                let mut r = rect(w - wide - 21.0, y, wide + 21.0, 18.0);
+                ui.p.icon(extra(x), r.cut_left(21.0), 12.0, c.accent);
+                ui.text(&name, r, 12.0, 400, c.dim);
+            }
+            y += 20.0;
+        }
         let most = w * 0.72 - PAD.0 * 2.0;
         let wide = ui.p.measure(&s.question, SIZE, 600).min(most).ceil() + 1.0;
         let tall = ui.p.height(&s.question, SIZE, 600, wide).ceil();

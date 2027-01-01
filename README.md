@@ -195,7 +195,7 @@ else talks to the network only once you switch it on:
 | Lyrics | the title and artist of whatever plays, videos in a browser too, to [LRCLIB](https://lrclib.net). Off unless you switch it on |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
-| Claude in the pill | what you write there, through the Claude Code on your computer and your account with it, to Anthropic. It gets no tools and sees no files. Off unless you switch it on |
+| Claude in the pill | what you write there, through the Claude Code on your computer and your account with it, to Anthropic. It gets no tools, and sees no files but those you add to a question. Off unless you switch it on |
 | AI plan limits | the `https://` addresses you add, if any |
 
 Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you

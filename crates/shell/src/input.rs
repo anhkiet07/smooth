@@ -1742,6 +1742,12 @@ impl App {
         let kind = self.aimed();
         let over = self.hold_over(None);
         self.in_use = true;
+        if over == Some(crate::clips::Over::Claude) {
+            use smooth_core::ask::Extra;
+            let text = text.filter(|t| files.is_empty() && !t.trim().is_empty());
+            self.hand_over(files.into_iter().map(Extra::File).chain(text.map(Extra::Text)).collect());
+            return self.leaves(6000);
+        }
         if !files.is_empty() {
             self.keep(StashKind::Files(files));
             if over == Some(crate::clips::Over::Convert) {

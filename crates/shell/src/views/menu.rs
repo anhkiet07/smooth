@@ -177,6 +177,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 if st.converts() && st.only_files(&all).is_some() {
                     v.push(i(g::REFRESH, tr("Convert…"), Act::ConvertPick(*id)));
                 }
+                if st.asks() && !st.extras(&all).is_empty() {
+                    v.push(i(g::CHAT, tr("Ask Claude"), Act::AskAbout(*id)));
+                }
                 v.extend([None, bad(g::DELETE, tr("Delete"), Act::StashDelete(*id))]);
                 return v;
             }
@@ -198,6 +201,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                     v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
                 }
                 _ => {}
+            }
+            if st.asks() && !st.extras(&all).is_empty() {
+                v.push(i(g::CHAT, tr("Ask Claude"), Act::AskAbout(*id)));
             }
             if st.converts() && matches!(x.kind, StashKind::Files(_) | StashKind::Image(_)) {
                 v.push(i(g::REFRESH, tr("Convert…"), Act::ConvertPick(*id)));

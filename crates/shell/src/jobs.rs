@@ -453,25 +453,29 @@ impl Asking {
         }
     }
 }
-/// Asks Claude Code, which has no tools here: it sees the question and nothing of the computer.
-pub fn ask(link: &Link, run: u64, question: String, session: Option<String>) -> Asking {
+/// Asks Claude Code, which has no tools here: it sees the question, what was put to it, and nothing else of the computer.
+pub fn ask(link: &Link, run: u64, question: String, with: Vec<ask::Extra>, session: Option<String>) -> Asking {
     let (link, asking) = (link.clone(), Asking::default());
     let mine = asking.clone();
     thread("ask", move || {
-        let why = answer(&link, run, &question, session, &mine).err().unwrap_or_default();
+        let why = answer(&link, run, &question, &with, session, &mine).err().unwrap_or_default();
         // It has no meaning once the answer is complete.
         link.send(Msg::Answer(run, Step::Failed(why)));
     });
     asking
 }
-fn answer(link: &Link, run: u64, question: &str, session: Option<String>, asking: &Asking) -> Result<(), String> {
+fn answer(link: &Link, run: u64, question: &str, with: &[ask::Extra], session: Option<String>, asking: &Asking) -> Result<(), String> {
     let exe = claude_code().ok_or(tr("Claude Code was not found on this computer"))?;
+    let words = if with.is_empty() { question.to_string() } else { crate::extras::message(question, with)? };
     // Nothing is in this folder, so it reads no notes of a project.
     let dir = data_dir().join("claude");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut c = Command::new(exe);
     c.args(["-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--model", "sonnet"]);
     c.args(["--system-prompt", ask::MANNER, "--output-format", "stream-json", "--include-partial-messages", "--verbose"]);
+    if !with.is_empty() {
+        c.args(["--input-format", "stream-json"]);
+    }
     if let Some(s) = session {
         c.args(["--resume", &s]);
     }
@@ -488,7 +492,7 @@ fn answer(link: &Link, run: u64, question: &str, session: Option<String>, asking
         ends
     };
     if let Some(mut i) = input {
-        let _ = i.write_all(question.as_bytes());
+        let _ = i.write_all(words.as_bytes());
     }
     for line in BufReader::new(output.ok_or("")?).lines().map_while(Result::ok) {
         if let Some(s) = ask::step(&line, os::util::now()) {
@@ -500,7 +504,7 @@ fn answer(link: &Link, run: u64, question: &str, session: Option<String>, asking
     }
     Ok(())
 }
-fn filee() -> Option<PathBuf> {
+pub fn filee() -> Option<PathBuf> {
     let at = |var: &str, rest: &str| std::env::var_os(var).map(|d| PathBuf::from(d).join(rest));
     let known = [at("ProgramFiles", r"Filee\filee-cli.exe"), at("LOCALAPPDATA", r"Programs\Filee\filee-cli.exe")];
     known.into_iter().flatten().find(|p| p.is_absolute() && p.is_file())

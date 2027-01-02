@@ -60,6 +60,17 @@ pub fn to_local(utc: i64) -> i64 {
         ((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) as i64 / 10_000_000 - EPOCH
     }
 }
+/// How many seconds ago the user signed in to Windows.
+pub fn signed_in() -> Option<i64> {
+    use windows::Win32::System::RemoteDesktop::*;
+    unsafe {
+        let (mut p, mut n) = (PWSTR::null(), 0);
+        WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfo, &mut p, &mut n).ok()?;
+        let i = (n as usize >= size_of::<WTSINFOW>()).then(|| (p.0 as *const WTSINFOW).read_unaligned());
+        WTSFreeMemory(p.0 as _);
+        i.filter(|i| i.LogonTime > 0).map(|i| (i.CurrentTime - i.LogonTime) / 10_000_000)
+    }
+}
 pub fn local_now() -> i64 {
     to_local(now())
 }

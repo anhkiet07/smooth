@@ -259,6 +259,7 @@ pub struct Page {
     wave: Option<(Rect, Color, Wave)>,
     disc: Option<(Rect, Option<usize>, Disc)>,
     bot: Option<(Rect, crate::state::Mood, Puppet)>,
+    hand: Option<(Rect, &'static str, ContainerVisual)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -292,6 +293,7 @@ impl Page {
             wave: None,
             disc: None,
             bot: None,
+            hand: None,
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -470,6 +472,24 @@ impl Page {
             None => {
                 if let Some(b) = self.bot.take() {
                     self.drop_part(&b.2.visual);
+                }
+            }
+        }
+        match self.out.hand {
+            Some((r, t)) => {
+                let at = px(r, k);
+                if self.hand.as_ref().is_none_or(|h| (h.0, h.1) != (at, t)) {
+                    if let Some(h) = self.hand.take() {
+                        self.drop_part(&h.2);
+                    }
+                    let v = smooth_compose::hello::hand(cx.gfx, (self.size.w, self.size.h), &smooth_core::script::write(t), at, &views::welcome::ink(&pal), cx.motion.reduced)?;
+                    kids.InsertAtTop(&v)?;
+                    self.hand = Some((at, t, v));
+                }
+            }
+            None => {
+                if let Some(h) = self.hand.take() {
+                    self.drop_part(&h.2);
                 }
             }
         }
@@ -975,6 +995,27 @@ impl Surface {
     pub fn slide(&mut self, cx: &Cx, r: Rect, spring: Option<Spring>) -> Result<()> {
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
+    }
+    /// Grow out of something small at `from`: the glass starts there, and what is on it comes a little later.
+    pub fn grow(&mut self, cx: &Cx, from: Rect, spring: Option<Spring>) -> Result<()> {
+        let to = self.rect;
+        self.slide(cx, from, None)?;
+        self.glass.show()?;
+        let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
+        if !into.is_zero() {
+            fade(&self.glass.root, Some(0.0), 1.0, out, Duration::ZERO)?;
+            for v in [&self.page.root, &self.page.above] {
+                fade(v, Some(0.0), 1.0, into, out)?;
+            }
+        }
+        self.slide(cx, to, spring)
+    }
+    /// Go back there, and be gone.
+    pub fn shrink(&mut self, cx: &Cx, to: Rect, spring: Option<Spring>) -> Result<()> {
+        let time = cx.motion.popover();
+        self.page.leave(cx.motion.content_out())?;
+        self.slide(cx, to, spring)?;
+        self.glass.go_out(time.mul_f32(1.3), time.mul_f32(0.8))
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {

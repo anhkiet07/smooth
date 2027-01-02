@@ -15,6 +15,7 @@ mod overlay;
 mod pick;
 mod render;
 mod search;
+mod stacks;
 mod state;
 mod surface;
 mod take;
@@ -33,6 +34,7 @@ const HELP: &str = "smooth [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
+  --hello       greet by hand in the pill, if it is running
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
@@ -74,6 +76,9 @@ fn main() {
             if let Some(pid) = win::call(win::Call::Quit) {
                 guard::ended(pid, Duration::from_secs(10));
             }
+        }
+        "--hello" => {
+            win::call(win::Call::Hello);
         }
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),

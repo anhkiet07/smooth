@@ -10,6 +10,7 @@ use crate::Post;
 use smooth_core::lens::{carve, Cut};
 use std::cell::{Cell, RefCell};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -35,6 +36,64 @@ pub struct Face {
     pub parts: Parts,
     /// What is written on the glass, premultiplied BGRA of the same size.
     pub ink: Option<Vec<u8>>,
+    /// Pictures that stand on the wallpaper without glass, or go to their places.
+    pub sprites: Vec<Sprite>,
+    /// How long that takes.
+    pub time: Duration,
+}
+
+/// A picture, premultiplied BGRA.
+#[derive(Clone)]
+pub struct Sprite {
+    pub px: Arc<Vec<u8>>,
+    pub size: (usize, usize),
+    /// Where it sets out, and where it ends.
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+    /// How much is seen of it, first and last.
+    pub seen: (f32, f32),
+    /// Which share of the time it waits before.
+    pub wait: f32,
+}
+impl Sprite {
+    /// Where it is when the share `t` of the time is over, and how much is seen of it.
+    fn when(&self, t: f32) -> ((i32, i32), f32) {
+        let t = if t >= 1.0 { 1.0 } else { ((t - self.wait) / (1.0 - self.wait).max(0.01) * 1.25).clamp(0.0, 1.0) };
+        // Fast at first, then a soft landing.
+        let k = 1.0 - (1.0 - t).powi(4);
+        let mix = |a: f32, b: f32, k: f32| a + (b - a) * k;
+        // What leaves is gone before it arrives, what comes is there soon.
+        let seen = mix(self.seen.0, self.seen.1, (k * 1.4).min(1.0));
+        ((mix(self.from.0, self.to.0, k).round() as i32, mix(self.from.1, self.to.1, k).round() as i32), seen)
+    }
+}
+/// The sprites when the share `t` of the time is over.
+pub fn sprites(f: &Face, t: f32) -> Pixels {
+    let (w, h) = f.size;
+    let mut out = vec![0u8; w * h * 4];
+    for s in &f.sprites {
+        let ((x, y), seen) = s.when(t);
+        let part = (seen.clamp(0.0, 1.0) * 256.0) as u32;
+        if part == 0 {
+            continue;
+        }
+        let (left, right) = ((-x).max(0) as usize, ((w as i32 - x).max(0) as usize).min(s.size.0));
+        for row in 0..s.size.1 {
+            let to = y + row as i32;
+            if to < 0 || to >= h as i32 || left >= right {
+                continue;
+            }
+            let (o, p) = ((to as usize * w + (x + left as i32) as usize) * 4, row * s.size.0 * 4);
+            let (from, n) = (&s.px[p + left * 4..p + right * 4], (right - left) * 4);
+            if part >= 256 {
+                lay(&mut out[o..o + n], from);
+            } else {
+                let thin: Vec<u8> = from.iter().map(|v| ((*v as u32 * part) >> 8) as u8).collect();
+                lay(&mut out[o..o + n], &thin);
+            }
+        }
+    }
+    Pixels { w: w as u32, h: h as u32, bgra: out }
 }
 
 /// Show or hide Explorer's icons. Nothing happens to the files, and a new Explorer shows them again.
@@ -168,6 +227,8 @@ thread_local! {
     static CLICKED: RefCell<Option<Post<Click>>> = const { RefCell::new(None) };
 }
 const SINK: usize = 1;
+/// The sprites are on their way.
+const MOVE: usize = 2;
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -254,7 +315,21 @@ fn run(wish: &Mutex<Wish>, tell: &mpsc::Sender<u32>, clicked: Option<Post<Click>
         let mut made: Option<(Parts, Pixels)> = None;
         // Where that piece of the wallpaper is from, and how large.
         let mut place = Default::default();
+        let mut moving: Option<(Face, Instant)> = None;
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if m.message == WM_TIMER && m.wParam.0 == MOVE {
+                if let Some((f, since)) = &moving {
+                    let t = since.elapsed().as_secs_f32() / f.time.as_secs_f32().max(0.001);
+                    let _ = put(win, f.at, &sprites(f, t));
+                    if t >= 1.0 {
+                        moving = None;
+                    }
+                }
+                if moving.is_none() {
+                    let _ = KillTimer(Some(win), MOVE);
+                }
+                continue;
+            }
             if m.message != WM_APP || !m.hwnd.is_invalid() {
                 DispatchMessageW(&m);
                 continue;
@@ -264,6 +339,22 @@ fn run(wish: &Mutex<Wish>, tell: &mpsc::Sender<u32>, clicked: Option<Post<Click>
                 break;
             }
             let Some(f) = face else { continue };
+            moving = None;
+            let plain = !f.sprites.is_empty();
+            if plain && !IsWindow(Some(win)).as_bool() {
+                let Ok(h) = window() else { continue };
+                win = h;
+                WINDOW.set(id(h));
+            }
+            if plain {
+                let still = f.time.is_zero();
+                let _ = put(win, f.at, &sprites(&f, if still { 1.0 } else { 0.0 }));
+                if !still {
+                    moving = Some((f, Instant::now()));
+                    SetTimer(Some(win), MOVE, 10, None);
+                }
+                continue;
+            }
             if fresh || wall.is_none() || place != (f.at, f.size) {
                 let (x, y, w, h) = f.screen;
                 place = (f.at, f.size);
@@ -294,6 +385,27 @@ fn run(wish: &Mutex<Wish>, tell: &mpsc::Sender<u32>, clicked: Option<Post<Click>
         let _ = UnhookWinEvent(hook);
         if IsWindow(Some(win)).as_bool() {
             let _ = DestroyWindow(win);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn face(s: Sprite) -> Face {
+        Face { at: (0, 0), size: (4, 2), screen: (0, 0, 4, 2), parts: Arc::default(), ink: None, sprites: vec![s], time: Duration::from_millis(100) }
+    }
+    #[test]
+    fn sprites_end_where_they_should() {
+        let s = Sprite { px: Arc::new(vec![255; 4]), size: (1, 1), from: (0.0, 0.0), to: (3.0, 1.0), seen: (0.0, 1.0), wait: 0.3 };
+        let f = face(s.clone());
+        assert!(sprites(&f, 0.0).bgra.iter().all(|v| *v == 0), "not seen yet");
+        let end = sprites(&f, 1.0).bgra;
+        assert_eq!((&end[28..], end[..28].iter().all(|v| *v == 0)), (&[255u8; 4][..], true));
+        assert_eq!(sprites(&f, 7.0).bgra, end);
+        // Partly or wholly outside.
+        for to in [(-1.0, 0.0), (9.0, 9.0), (3.5, -0.4)] {
+            sprites(&face(Sprite { size: (2, 2), px: Arc::new(vec![9; 16]), to, ..s.clone() }), 1.0);
         }
     }
 }

@@ -268,6 +268,17 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
         }
     }
+    pub(crate) fn gfx(&self) -> &'a Gfx {
+        self.gfx
+    }
+    /// A line with round ends along an outline, coloured from the left of `a` to its right.
+    pub(crate) fn pen(&self, g: &ID2D1PathGeometry1, width: f32, stops: &[(f32, Color)], a: Rect) {
+        let round = D2D1_STROKE_STYLE_PROPERTIES1 { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
+        let style = unsafe { self.gfx.factory.CreateStrokeStyle(&round, None) };
+        if let (Some(b), Ok(s)) = (self.gradient(stops, (a.x, 0.0), (a.right(), 0.0)), style) {
+            unsafe { self.dc.DrawGeometry(g, &b, width, &s) }
+        }
+    }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {
         unsafe {
             let g = self.gfx.factory.CreatePathGeometry().ok()?;

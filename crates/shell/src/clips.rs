@@ -171,7 +171,7 @@ impl App {
         let page = at.and_then(|(x, y)| {
             let s = self.screen(self.shown.panel.as_ref().filter(|p| p.what == What::Home)?.monitor)?;
             let (x, y) = s.desktop_point(x, y);
-            let p = s.surface(Slot::Bar(Island::Pill))?;
+            let p = s.surface(self.home_slot())?;
             Some((x - p.rect.x, y - p.rect.y, p.rect, p.page.out.drop, p.page.out.bin, p.page.out.donut, p.page.out.friend))
         });
         let (mut over, mut aim, mut claude, mut bin) = (false, None, false, Bin { near: 0.0, over: false, ..self.st.bin });

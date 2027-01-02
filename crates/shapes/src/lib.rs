@@ -3,5 +3,6 @@ pub mod bend;
 pub mod color;
 pub mod geom;
 pub mod lens;
+pub mod script;
 
 pub use geom::{rect, Rect};

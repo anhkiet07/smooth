@@ -42,6 +42,23 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        if name == "stacks" || name == "stacks-open" {
+            on_the_desktop(&mut st);
+            st.stack = (name == "stacks-open").then_some(4);
+            let screen = (0, 0, (1536.0 * scale) as i32, (960.0 * scale) as i32);
+            // The first time finds out which pictures are needed.
+            crate::stacks::face(&gfx, &st, &mut Default::default(), screen, scale, None)?;
+            let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
+            for k in wanted {
+                let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                st.icons.borrow_mut().insert(k, i);
+            }
+            let Some(f) = crate::stacks::face(&gfx, &st, &mut Default::default(), screen, scale, None)? else { return Ok(()) };
+            let wall = val("wall").map_or(os::wallpaper::Picture::Colour(70, 110, 150), |p| os::wallpaper::Picture::File(p.into()));
+            let mut all = os::desk::behind(&f, &wall);
+            os::desk::lay(&mut all.bgra, &os::desk::sprites(&f, 1.0).bgra);
+            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &all);
+        }
         if name == "desk" {
             // Everything on the wallpaper, on a whole screen.
             on_the_desktop(&mut st);
@@ -301,6 +318,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "code" => What::Code,
+        "hello" => What::Hello("hello"),
+        "hello-morning" => What::Hello("good morning"),
+        "hello-afternoon" => What::Hello("good afternoon"),
+        "hello-evening" => What::Hello("good evening"),
         "update" | "updating" | "updated" | "stuck" => {
             st.update = new_version(name != "updated");
             match name {
@@ -410,6 +431,30 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "player" | "player-words" | "player-none" => {
+            st.central = true;
+            if name == "player-none" {
+                st.track = None;
+            }
+            if name == "player-words" {
+                st.cfg.feeds.lyrics = true;
+                let lines = ["Out where the evening is falling", "And the harbour lights are calling", "All the boats back to the shore", "One by one and then no more"];
+                let lines = lines.into_iter().zip([30.0, 60.0, 90.0, 120.0]).map(|(l, t)| (t, l.into())).collect();
+                st.lyrics = st.track.as_ref().map(|t| (song_key(t), vec![smooth_core::lyrics::Song { duration: t.duration, lines }]));
+            }
+            What::Player
+        }
+        "battery" | "big-weather" | "big-calendar" | "big-cpu" | "big-memory" | "big-disk" => {
+            (st.central, st.month) = (true, true);
+            match name {
+                "battery" => What::Quick(Quick::Power),
+                "big-weather" => What::Weather,
+                "big-calendar" => What::Calendar,
+                "big-cpu" => What::Widget(Island::Cpu),
+                "big-memory" => What::Widget(Island::Memory),
+                _ => What::Widget(Island::Disk),
+            }
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
@@ -687,6 +732,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
                     i => bot::eye(p, &c, mood, i - 1),
                 });
             }
+        }
+        if let Some((r, t)) = out.hand {
+            smooth_compose::hello::paint(p, &smooth_core::script::write(t), r, &views::welcome::ink(&c));
         }
         if let Some((r, t, s)) = &out.marquee {
             p.text(t, *r, *s);

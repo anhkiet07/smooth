@@ -184,6 +184,8 @@ pub struct Out {
     pub disc: Option<(Rect, bool)>,
     /// The robot, and how it feels.
     pub bot: Option<(Rect, Mood)>,
+    /// Words that are written by hand.
+    pub hand: Option<(Rect, &'static str)>,
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,

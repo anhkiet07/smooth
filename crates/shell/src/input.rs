@@ -507,7 +507,7 @@ impl App {
         }
         let Some((slot, place)) = hit else { return };
         self.uses(n, slot);
-        let out = self.screens[n].surface(slot).filter(|s| matches!(s.what, What::Drawer(_))).map(|s| s.rect.bottom());
+        let out = self.screens[n].surface(slot).filter(|s| matches!(s.what, What::Drawer(_)) && !self.st.central).map(|s| s.rect.bottom());
         if let (Some(low), true) = (out, button == Button::Left && place.is_none_or(|p| self.screens[n].spot(slot, p).is_some_and(|s| matches!(s.0.act, Act::Grip)))) {
             self.set_field(None);
             win::capture(Some(h));
@@ -747,9 +747,17 @@ impl App {
         let home = self.screens[n].surface(slot).is_some_and(|s| s.what == What::Home);
         home && self.st.cfg.home.pages && !self.st.stash.items.is_empty() && crate::views::island::leaf(&self.st) == Leaf::Stash
     }
+    /// Where Home is when it is open.
+    pub fn home_slot(&self) -> Slot {
+        if crate::overlay::floats(&self.st, &What::Home) {
+            Slot::Pop
+        } else {
+            Slot::Bar(Island::Pill)
+        }
+    }
     /// A point of the screen in the list, no further out than what is seen of it. Also how far beyond that it was.
     fn in_shelf(&self, n: usize, x: f32, y: f32) -> Option<((f32, f32), f32)> {
-        let s = self.screens[n].surface(Slot::Bar(Island::Pill)).filter(|s| s.what == What::Home)?;
+        let s = self.screens[n].surface(self.home_slot()).filter(|s| s.what == What::Home)?;
         let (a, scroll) = s.page.scrolled()?;
         let (x, y) = (x - s.rect.x - a.x, y - s.rect.y - a.y);
         let inside = y.clamp(0.0, a.h);
@@ -765,7 +773,7 @@ impl App {
     }
     fn sweep(&mut self, n: usize, x: f32, y: f32) {
         let Some((to, beyond)) = self.in_shelf(n, x, y) else { return };
-        let cells = self.screens[n].surface(Slot::Bar(Island::Pill)).map(|s| s.page.takes()).unwrap_or_default();
+        let cells = self.screens[n].surface(self.home_slot()).map(|s| s.page.takes()).unwrap_or_default();
         let Grab::Sweep(from, keep, drawn) = &mut self.grab else { return };
         if !*drawn && (to.0 - from.0).hypot(to.1 - from.1) < SWEEP_DRAG {
             return;
@@ -781,7 +789,8 @@ impl App {
             self.st.marks = marks;
             self.dirty |= topic::VIEW;
         }
-        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Pill), |cx, s| s.page.sweep(cx, Some(r)));
+        let slot = self.home_slot();
+        let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.sweep(cx, Some(r)));
         if beyond != 0.0 {
             self.after(Tick::Sweep, 16);
         }
@@ -792,7 +801,8 @@ impl App {
         let (x, y) = self.screens[n].desktop_point(self.last.0, self.last.1);
         let Some((_, beyond)) = self.in_shelf(n, x, y).filter(|_| matches!(self.grab, Grab::Sweep(..))) else { return };
         let by = (beyond * 0.25).clamp(-16.0, 16.0);
-        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Pill), |cx, s| {
+        let slot = self.home_slot();
+        let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let what = s.what.clone();
             s.page.scroll(cx, &what, by)
         });
@@ -806,8 +816,9 @@ impl App {
         }
         self.st.sweeping = false;
         self.dirty |= topic::VIEW;
+        let slot = self.home_slot();
         for s in &mut self.screens {
-            let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Pill), |cx, s| s.page.sweep(cx, None));
+            let _ = s.with(&self.st, self.motion, slot, |cx, s| s.page.sweep(cx, None));
         }
     }
 

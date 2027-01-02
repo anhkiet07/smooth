@@ -232,6 +232,10 @@ fn rows(l: &mut List, p: Page) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
+            l.toggle(tr("Greeting after signing in"), tr("The pill writes it by hand, in English"), cfg.look.hello, |c| c.look.hello ^= true);
+            if cfg.look.hello {
+                l.button(tr("See it now"), "", tr("Play"), Act::Hello);
+            }
             l.toggle(tr("Clock on the desktop"), tr("Day and time in glass on the wallpaper, behind all windows"), cfg.look.desk_clock, |c| c.look.desk_clock ^= true);
             l.toggle(tr("Widgets on the desktop"), tr("Glass tiles at the right edge; the bar leaves out what they show"), cfg.look.desk_widgets, |c| c.look.desk_widgets ^= true);
             if cfg.look.desk_widgets {
@@ -245,6 +249,9 @@ fn rows(l: &mut List, p: Page) {
                 l.toggle(tr("Music"), "", on.music, |c| c.look.tiles.music ^= true);
             }
             l.toggle(tr("Groups instead of desktop icons"), tr("Glass tiles with apps and files; what is in no group has a tile too"), cfg.look.desk_groups, |c| c.look.desk_groups ^= true);
+            if cfg.look.desk_groups {
+                l.toggle(tr("Groups as stacks"), tr("Icons at the right edge, without glass; a click spreads them"), cfg.look.desk_stacks, |c| c.look.desk_stacks ^= true);
+            }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));

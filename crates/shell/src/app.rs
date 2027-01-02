@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
@@ -65,6 +66,14 @@ pub enum Tick {
     Watch,
     /// The donut opens or closes.
     Donut,
+    /// Pictures of apps have come.
+    Icons,
+    /// The panel has arrived: now there is time for the desktop.
+    Desktop,
+    /// A stack on the desktop has been spread or gathered.
+    Stacks,
+    /// The greeting comes, or goes again.
+    Hello,
     /// A box in the stash goes on past the edge.
     Sweep,
     /// The pointer left a preview.
@@ -121,8 +130,12 @@ const CODE: Duration = Duration::from_secs(45);
 const BOT_AWAY: [u64; 2] = [8_000, 40_000];
 /// How long it greets after the start.
 const HELLO: Duration = Duration::from_secs(60);
+/// How long after signing in to Windows this still counts as the start, in seconds. A full computer takes its time.
+const START: i64 = 300;
 /// How often to look for a new version, in milliseconds.
 const LOOK: u64 = 6 * 60 * 60_000;
+/// How long a panel may take to come or go.
+const PANEL_MOVES: Duration = Duration::from_millis(450);
 
 /// What must be written to disk.
 #[derive(Default)]
@@ -206,6 +219,15 @@ pub struct App {
     widgets: Option<OnDesk>,
     /// The groups of apps, in the same way.
     groups: Option<OnDesk>,
+    /// Or their stacks, and where the window of those begins.
+    stacks: Option<(os::desk::Desk, (i32, i32))>,
+    drawn: crate::stacks::Drawn,
+    /// What the widgets say, when they were last drawn.
+    told: String,
+    /// The stacks or groups, and the widgets, are to be looked at again.
+    desk_due: (bool, bool),
+    /// The panel at the last look, and until when its coming and going must not be disturbed.
+    moving: (Option<What>, Instant),
     /// What the tile about the computer says right now.
     loads: [(Island, f32); 3],
     desk_watched: bool,
@@ -363,6 +385,11 @@ impl App {
             desk: None,
             widgets: None,
             groups: None,
+            stacks: None,
+            drawn: Default::default(),
+            told: String::new(),
+            desk_due: (false, false),
+            moving: (None, Instant::now()),
             loads: [(Island::Cpu, 0.0); 3],
             desk_watched: false,
             downloads_watched: false,
@@ -439,6 +466,9 @@ impl App {
             a.at(t, now);
         }
         a.st.hello = Some(now + HELLO);
+        if a.st.cfg.look.hello && !run.hands_off && util::signed_in().is_some_and(|s| (0..START).contains(&s)) {
+            a.after(Tick::Hello, 300);
+        }
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -513,22 +543,61 @@ impl App {
         self.leave();
     }
 
+    /// Greet by hand in the pill, or end that when it is there.
+    pub fn hello(&mut self) {
+        self.cancel(Tick::Hello);
+        if matches!(self.panel(), Some(What::Hello(_))) {
+            return self.close(false);
+        }
+        if !self.visible || self.game {
+            return;
+        }
+        let monitor = self.here();
+        let Some(from) = self.screen(monitor).and_then(|s| s.island(Island::Pill)) else { return };
+        if self.shown.panel.is_some() {
+            self.close(false);
+        }
+        let words = crate::views::welcome::greeting(&self.st);
+        // It need not be said twice.
+        self.st.hello = None;
+        self.dirty |= topic::PILL;
+        self.open_soft(What::Hello(words), monitor, from);
+        let stays = smooth_compose::hello::takes(&smooth_core::script::write(words)) + Duration::from_millis(2200);
+        self.after(Tick::Hello, stays.as_millis() as u64);
+    }
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
+        let mut dirty = 0;
         if self.dirty != 0 {
             self.aside();
-            let dirty = std::mem::take(&mut self.dirty);
-            if dirty & topic::ICONS != 0 {
-                // First, as the refresh fetches the pictures that are missing here.
-                self.groups(false);
-            }
-            self.refresh(dirty);
+            dirty = std::mem::take(&mut self.dirty);
+            self.desk_due.0 |= dirty & topic::ICONS != 0;
             let loads = crate::desk::loads(&self.st);
             let moved = dirty & topic::STATS != 0 && self.st.on_desk.load && loads != self.loads;
             if moved || dirty & (topic::CLOCK | topic::AGENDA | topic::WEATHER | topic::POWER | topic::MEDIA) != 0 {
                 self.loads = loads;
-                self.widgets(false);
+                self.desk_due.1 = true;
             }
+        }
+        // Drawing the desktop takes longer than a frame, so it waits while a panel comes or goes.
+        let panel = self.panel().cloned();
+        if panel != self.moving.0 {
+            self.moving = (panel, Instant::now() + PANEL_MOVES);
+        }
+        let wait = self.moving.1.saturating_duration_since(Instant::now());
+        let due = if wait.is_zero() { std::mem::take(&mut self.desk_due) } else { (false, false) };
+        if due.0 {
+            // First, as the refresh fetches the pictures that are missing here.
+            self.groups(false);
+        }
+        if dirty != 0 || due.0 {
+            self.refresh(dirty);
+        }
+        if due.1 {
+            self.widgets(false);
+        }
+        if self.desk_due != (false, false) {
+            self.later(Tick::Desktop, wait.as_millis() as u64 + 1);
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
@@ -615,7 +684,7 @@ impl App {
             self.ask_offers();
         }
         // The second hand: a running timer, or a song that is being looked at.
-        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
+        let home = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Home | What::Player));
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
@@ -688,7 +757,7 @@ impl App {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
-                self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+                self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Home | What::Player)) { topic::MEDIA } else { 0 };
             }
             Tick::Song | Tick::Line => self.dirty |= topic::MEDIA,
             Tick::Lyrics => self.lyrics(),
@@ -702,7 +771,7 @@ impl App {
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
-                    disks: widget == Some(Island::Disk) || disk_bar || self.load_seen(),
+                    disks: widget == Some(Island::Disk) || self.st.central || disk_bar || self.load_seen(),
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
                     top: match widget {
                         Some(Island::Memory) => Some(true),
@@ -747,6 +816,10 @@ impl App {
             Tick::Level => self.level(),
             Tick::Sweep => self.sweep_on(),
             Tick::Donut => self.donut(),
+            Tick::Desktop => {}
+            Tick::Icons => self.dirty |= topic::ICONS,
+            Tick::Stacks => self.stacks(None),
+            Tick::Hello => self.hello(),
             Tick::Windows => {
                 self.windows();
                 self.look_around();
@@ -776,7 +849,7 @@ impl App {
             }
             Tick::Unhover => {
                 // What is dragged out of the panel may still go somewhere in it.
-                if self.soft && !self.st.bin.held {
+                if self.soft && !self.st.bin.held && !matches!(self.panel(), Some(What::Hello(_))) {
                     self.unhover();
                 }
             }
@@ -963,6 +1036,7 @@ impl App {
                     s.forget_strip();
                 }
                 self.reserve();
+                self.forget_desk();
                 self.desk(false);
                 self.widgets(false);
                 self.groups(false);
@@ -979,6 +1053,7 @@ impl App {
                 self.save();
             }
             Ev::Call(Call::Quit) => self.quit(),
+            Ev::Call(Call::Hello) => self.hello(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Held(files) => self.st.making.held = files,
@@ -991,6 +1066,8 @@ impl App {
     fn shell(&mut self, code: u32, h: isize) {
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
+        /// A window has another title. Some change it many times a second: a terminal at work, a page that counts.
+        const TITLE: u32 = 6;
         if code == FLASH && self.pass_to(h) {
             return;
         }
@@ -1012,7 +1089,11 @@ impl App {
                 }
             }
         }
-        self.after(Tick::Windows, 40);
+        if code != TITLE {
+            self.after(Tick::Windows, 40);
+        } else if !self.waiting(Tick::Windows) {
+            self.after(Tick::Windows, 1500);
+        }
     }
     /// Something is about to be started: its window is to have the keyboard.
     pub fn expect(&mut self) {
@@ -1112,7 +1193,7 @@ impl App {
                 st.levels = v;
                 let flat = v == [0.0; os::audio::BANDS];
                 for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
-                    s.levels(&v, Duration::from_millis(60));
+                    s.levels(&v, audio::STEP);
                 }
             }
             Msg::Sound(s) => {
@@ -1204,7 +1285,10 @@ impl App {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
                 }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
-                self.dirty |= topic::ICONS;
+                // They come in crowds: paint once for all that are there by then.
+                if !self.waiting(Tick::Icons) {
+                    self.after(Tick::Icons, 50);
+                }
             }
             Msg::Apps(v) => {
                 if st.apps == v {
@@ -1385,6 +1469,17 @@ impl App {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
             }
+            Msg::Stack((x, y, right)) => {
+                let Some((s, (_, at))) = self.screens.first().zip(self.stacks.as_ref()) else { return };
+                let units = (s.m.w as f32 / s.scale, s.m.h as f32 / s.scale);
+                let (x, y) = s.desktop_point(x + at.0, y + at.1);
+                let m = s.m.id;
+                let Some((a, r)) = crate::stacks::hit(&self.st, units, x, y, right) else { return };
+                if matches!(&a, Act::Toggle(w) if self.taps_shut(w, m)) {
+                    return;
+                }
+                self.act(a, At { monitor: m, slot: Slot::Pop, from: r, x, y });
+            }
             Msg::Group((x, y, right)) => {
                 let Some(s) = self.screens.first() else { return };
                 let units = (s.m.w as f32 / s.scale, s.m.h as f32 / s.scale);
@@ -1401,10 +1496,10 @@ impl App {
                 let (x, y, m) = (x as f32 / s.scale, y as f32 / s.scale, s.m.id);
                 match crate::desk::hit(&self.st, x, y) {
                     Some(Act::Open(what)) => {
-                        let from = matches!(what, What::Widget(_)).then(|| crate::desk::load_place(&self.st, (s.m.x, s.m.y, s.m.w, s.m.h), s.scale)).flatten();
+                        let from = crate::desk::place(&self.st, (s.m.x, s.m.y, s.m.w, s.m.h), s.scale, &what);
                         let what = self.st.placed(what);
                         if !self.taps_shut(&what, m) {
-                            self.open(what, Some(m), from)
+                            self.open_as(what, Some(m), from, true)
                         }
                     }
                     Some(a) => self.act(a, self.keyboard()),
@@ -1467,7 +1562,13 @@ impl App {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
     }
+    /// Draw everything on the desktop again, the next time it is looked at.
+    fn forget_desk(&mut self) {
+        self.drawn = Default::default();
+        self.told.clear();
+    }
     pub fn restyle(&mut self) {
+        self.forget_desk();
         self.sharpen();
         let solid = self.solid();
         let use_wall = self.wallpaper_glass();
@@ -1498,15 +1599,50 @@ impl App {
         };
         let (screen, scale) = ((s.m.x, s.m.y, s.m.w, s.m.h), s.scale);
         let tiles = crate::desk::tiles(&self.st).iter().map(|t| t.1).collect();
+        let (told, had) = (crate::desk::told(&self.st), self.widgets.as_ref().map(|w| Arc::as_ptr(&w.1)));
         let was = self.widgets.take();
         self.widgets = self.on_glass(was, tiles, scale, Msg::Widget);
         let Some((desk, glass, _)) = &self.widgets else { return };
+        if !fresh && told == self.told && had == Some(Arc::as_ptr(glass)) {
+            return;
+        }
         if let Ok(face) = crate::desk::widgets(&self.gfx, &self.st, glass, screen, scale) {
             desk.show(face, fresh);
+            self.told = told;
+        }
+    }
+    /// Spread this stack, or gather it when it is.
+    pub fn spread(&mut self, id: u32) {
+        let was = self.st.stack;
+        self.st.stack = (was != Some(id)).then_some(id);
+        self.stacks((!self.motion.reduced).then_some(was));
+        // Then the window need not be so large any more.
+        self.later(Tick::Stacks, 500);
+    }
+    fn stacks(&mut self, was: Option<Option<u32>>) {
+        let Some(s) = self.screens.first().filter(|_| self.st.cfg.look.stacks() && !self.st.groups().is_empty()) else {
+            self.stacks = None;
+            return;
+        };
+        if self.stacks.is_none() {
+            self.drawn = Default::default();
+        }
+        let Ok(Some(face)) = crate::stacks::face(&self.gfx, &self.st, &mut self.drawn, (s.m.x, s.m.y, s.m.w, s.m.h), s.scale, was) else { return };
+        let at = face.at;
+        if self.stacks.is_none() {
+            self.stacks = os::desk::Desk::start(Some(self.link.post(Msg::Stack))).map(|d| (d, at));
+        }
+        if let Some(d) = &mut self.stacks {
+            d.1 = at;
+            d.0.show(face, false);
         }
     }
     fn groups(&mut self, fresh: bool) {
-        let Some(s) = self.screens.first().filter(|_| !self.st.groups().is_empty()) else {
+        // Those that are on their way get there first.
+        if !self.waiting(Tick::Stacks) {
+            self.stacks(None);
+        }
+        let Some(s) = self.screens.first().filter(|_| !self.st.cfg.look.stacks() && !self.st.groups().is_empty()) else {
             self.groups = None;
             return;
         };
@@ -1533,7 +1669,12 @@ impl App {
     pub fn open_group(&mut self, id: u32) {
         let Some(s) = self.screens.first() else { return };
         let units = (s.m.w as f32 / s.scale, s.m.h as f32 / s.scale);
-        let (at, m) = (crate::desk::stand(units), s.m.id);
+        let m = s.m.id;
+        if self.st.cfg.look.stacks() {
+            let Some(r) = crate::stacks::stack_at(&self.st, units, id) else { return };
+            return self.open(What::Group(id), Some(m), Some(r));
+        }
+        let at = crate::desk::stand(units);
         let Some((_, r)) = crate::desk::groups(&self.st, units).into_iter().find(|g| g.0 == id) else { return };
         self.open(What::Group(id), Some(m), Some(r.offset(at.0, at.1)));
     }
@@ -1866,7 +2007,7 @@ impl App {
                 self.after(Tick::Look, 400);
             }
             let s = &self.screens[n];
-            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what) || matches!(p.what, What::Drawer(_)));
+            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| self.st.central || in_the_middle(&p.what) || matches!(p.what, What::Drawer(_)));
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
             // A screenshot preview can float above the pill while the other islands stay hidden.
@@ -2011,6 +2152,16 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        // Another page of what is in the middle stays there.
+        let more = |p: &What| same(p, &self.st.placed(what.clone())) || matches!((p, &what), (What::Widget(_), What::Widget(_)));
+        let was = self.shown.panel.as_ref().filter(|p| self.st.central && more(&p.what)).map(|p| p.from);
+        let (central, from) = (was.is_some(), was.or(from));
+        self.open_as(what, monitor, from, central);
+    }
+    /// `central`: a widget on the desktop was clicked, which is `from`. What it stands for grows out of it into the
+    /// middle of the screen.
+    fn open_as(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>, central: bool) {
+        self.st.central = central;
         let what = self.st.placed(what);
         self.clear_tray_menu();
         self.close_menu();
@@ -2081,6 +2232,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        self.st.central = false;
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -2181,6 +2333,7 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        self.st.central = false;
         self.unmark();
         if p.what == What::Switcher {
             self.clear_switch();
@@ -2555,6 +2708,8 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
+        // How the widgets say things depends on many of them.
+        self.told.clear();
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
@@ -2599,6 +2754,10 @@ impl App {
             self.close(true);
         }
         self.downloads();
+        if was.look.stacks() != now.look.stacks() {
+            self.widgets(true);
+            self.look_around();
+        }
         if was.look.desk_groups != now.look.desk_groups {
             self.desk_icons();
         }

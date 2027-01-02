@@ -195,6 +195,37 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
         Some(p)
     }
 }
+/// Take away the thin frame that Windows draws around an icon that is much smaller than was asked for: a line along
+/// the edge with nothing behind it.
+pub fn unframe(mut p: Pixels) -> Pixels {
+    let (w, h) = (p.w as usize, p.h as usize);
+    let most = 2 + w.min(h) / 32;
+    if w.min(h) < 24 {
+        return p;
+    }
+    let ring = |i: usize| {
+        let across = (i..w - i).flat_map(move |x| [(x, i), (x, h - 1 - i)]);
+        across.chain((i + 1..h - 1 - i).flat_map(move |y| [(i, y), (w - 1 - i, y)])).map(move |(x, y)| (y * w + x) * 4 + 3)
+    };
+    let count = |i: usize| (ring(i).filter(|a| p.bgra[*a] > 12).count(), ring(i).count());
+    // Empty rings, then the line, then an empty one.
+    let Some(from) = (0..most).find(|i| count(*i).0 > 0) else { return p };
+    let line = (from..from + most).take_while(|i| count(*i).0 > 0).count();
+    let all = (from..from + line).any(|i| count(i).0 * 10 >= count(i).1 * 9);
+    if !all || count(from + line).0 > 0 {
+        return p;
+    }
+    let inside = (from + line) * 4;
+    let any = (from + line..h - from - line).any(|y| p.bgra[y * w * 4 + inside..(y + 1) * w * 4 - inside].iter().any(|v| *v > 12));
+    if any {
+        for i in from..from + line {
+            for a in ring(i) {
+                p.bgra[a - 3..=a].fill(0);
+            }
+        }
+    }
+    p
+}
 /// Trim transparent margins, so icons from different sources end up the same size.
 pub fn trim(p: Pixels) -> Pixels {
     let (w, h) = (p.w as usize, p.h as usize);
@@ -244,6 +275,23 @@ mod tests {
         let t = trim(p);
         assert_eq!((t.w, t.h), (16, 16));
         assert_eq!(t.bgra.as_chunks::<4>().0.iter().filter(|q| q[3] == 255).count(), 8 * 16);
+    }
+    #[test]
+    fn frames_around_small_icons_go() {
+        let filled = |on: &dyn Fn(usize, usize) -> bool| {
+            let bgra = (0..64 * 64).flat_map(|i| [if on(i % 64, i / 64) { 255 } else { 0 }; 4]).collect();
+            Pixels { w: 64, h: 64, bgra }
+        };
+        let edge = |x: usize, y: usize| x.min(y).min(63 - x).min(63 - y);
+        let small = |x: usize, y: usize| (20..44).contains(&x) && (20..44).contains(&y);
+        for line in 1..3 {
+            let t = trim(unframe(filled(&|x, y| edge(x, y) < line || small(x, y))));
+            assert_eq!((t.w, t.h), (24, 24));
+        }
+        // A full picture, a thick border and a lone outline are drawings.
+        for p in [filled(&|_, _| true), filled(&|x, y| edge(x, y) < 9 || small(x, y)), filled(&|x, y| edge(x, y) < 1)] {
+            assert!(unframe(p.clone()) == p);
+        }
     }
     #[test]
     fn blur_keeps_brightness() {

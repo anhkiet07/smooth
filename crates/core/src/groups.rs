@@ -39,6 +39,10 @@ pub fn shown(groups: &[Group], here: &Contents) -> Vec<Group> {
 }
 
 impl Look {
+    /// Whether the groups are stacks.
+    pub fn stacks(&self) -> bool {
+        self.desk_groups && self.desk_stacks
+    }
     pub fn group(&self, id: u32) -> Option<&Group> {
         self.groups.iter().find(|g| g.id == id)
     }

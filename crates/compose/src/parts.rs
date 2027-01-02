@@ -123,6 +123,9 @@ pub struct Wave {
     pub visual: ShapeVisual,
     props: CompositionPropertySet,
     shapes: Vec<CompositionSpriteShape>,
+    /// The way to a new height, used again and again, and where each bar was sent last.
+    way: (ScalarKeyFrameAnimation, CompositionEasingFunction),
+    at: Cell<[f32; 5]>,
 }
 const BAR: [&HSTRING; 5] = [h!("a"), h!("b"), h!("c"), h!("d"), h!("e")];
 
@@ -151,7 +154,8 @@ impl Wave {
             visual.Shapes()?.Append(&s)?;
             shapes.push(s);
         }
-        let w = Wave { visual, props, shapes };
+        let way = (c.CreateScalarKeyFrameAnimation()?, c.CreateLinearEasingFunction()?.cast()?);
+        let w = Wave { visual, props, shapes, way, at: Cell::default() };
         w.color(gfx, col)?;
         Ok(w)
     }
@@ -161,13 +165,20 @@ impl Wave {
     }
     /// Loudness of each bar, 0–1; it is reached in `time`.
     pub fn set(&self, levels: &[f32; 5], time: Duration) -> Result<()> {
-        let c = self.props.Compositor()?;
-        for (n, v) in BAR.iter().zip(levels) {
-            let a = c.CreateScalarKeyFrameAnimation()?;
-            a.InsertKeyFrameWithEasingFunction(1.0, v.clamp(0.0, 1.0), &c.CreateLinearEasingFunction()?)?;
-            a.SetDuration(span(time))?;
-            self.props.StartAnimation(n, &a)?;
+        let (a, even) = &self.way;
+        a.SetDuration(span(time))?;
+        let mut at = self.at.get();
+        for ((n, v), at) in BAR.iter().zip(levels).zip(&mut at) {
+            let v = v.clamp(0.0, 1.0);
+            // Less than that nobody sees, except that they lie flat in the end.
+            if (v - *at).abs() < 0.03 && (v > 0.0 || *at == 0.0) {
+                continue;
+            }
+            a.InsertKeyFrameWithEasingFunction(1.0, v, even)?;
+            self.props.StartAnimation(n, a)?;
+            *at = v;
         }
+        self.at.set(at);
         Ok(())
     }
 }

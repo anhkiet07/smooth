@@ -122,7 +122,7 @@ pub fn draw(ui: &mut Ui) {
         Leaf::Home => overview(ui, a),
         Leaf::Music => music(ui, a),
         Leaf::Weather => weather(ui, a),
-        Leaf::Calendar => calendar(ui, a),
+        Leaf::Calendar => day(ui, a, 272.0, 1.0),
         Leaf::Todo => todo(ui, a),
         Leaf::Focus => focus(ui, a),
         Leaf::Stash => stash(ui, a),
@@ -448,7 +448,7 @@ pub fn record(p: &Painter, st: &State, c: &Palette, r: Rect) {
 }
 
 /// How far along a song is, as a wave up to there and a line after it.
-fn wave(p: &mut Painter, r: Rect, v: f32, col: Color, track: Color) {
+pub(super) fn wave(p: &mut Painter, r: Rect, v: f32, col: Color, track: Color) {
     let at = r.x + r.w * v.clamp(0.0, 1.0);
     p.fill(rect(at, r.cy() - 2.0, r.right() - at, 4.0), 2.0, track);
     let n = (r.w / SWING.1).ceil() as usize;
@@ -582,21 +582,22 @@ fn weather(ui: &mut Ui, mut a: Rect) {
 
 // The day.
 
-fn calendar(ui: &mut Ui, mut a: Rect) {
+/// The month, `wide`, and beside it what is planned. `k`: how large everything is in it.
+pub(super) fn day(ui: &mut Ui, mut a: Rect, wide: f32, k: f32) {
     let (st, c) = (ui.st, ui.c);
     let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
-    let mut m = a.cut_left(272.0);
-    let mut top = m.cut_top(24.0);
-    ui.icon_button(top.cut_right(26.0).center(24.0, 24.0), g::RIGHT, tr("Later"), Act::Day(st.day.add_months(1)));
-    ui.icon_button(top.cut_right(26.0).center(24.0, 24.0), g::LEFT, tr("Earlier"), Act::Day(st.day.add_months(-1)));
+    let mut m = a.cut_left(wide);
+    let mut top = m.cut_top(24.0 * k);
+    ui.icon_button(top.cut_right(26.0 * k).center(24.0 * k, 24.0 * k), g::RIGHT, tr("Later"), Act::Day(st.day.add_months(1)));
+    ui.icon_button(top.cut_right(26.0 * k).center(24.0 * k, 24.0 * k), g::LEFT, tr("Earlier"), Act::Day(st.day.add_months(-1)));
     top.cut_left(10.0);
     // While it is being pulled, the month under the fingers; on its way, the one it goes to.
     let shown = if st.glide.is_none() { month::seen(st.day, monday, st.pull) } else { st.day };
-    ui.text(&month_year(shown), top, 14.0, 600, c.accent);
+    ui.text(&month_year(shown), top, 14.0 * k, 600, c.accent);
     let first = month::first(st.day, monday);
-    for (i, r) in m.cut_top(18.0).columns(7, 0.0).into_iter().enumerate() {
-        ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 10.5, 400, c.faint);
+    for (i, r) in m.cut_top(18.0 * k).columns(7, 0.0).into_iter().enumerate() {
+        ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 10.5 * k, 400, c.faint);
     }
     let tall = m.h / month::WEEKS as f32;
     ui.out.month = Some(m);
@@ -609,7 +610,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     for week in from..from + month::WEEKS as i64 + moving as i64 {
         for (i, r) in rect(m.x, m.y + (week as f32 + st.pull) * tall, m.w, tall).columns(7, 0.0).into_iter().enumerate() {
             let d = first.add(week * 7 + i as i64);
-            let q = r.center(30.0, tall - 1.0);
+            let q = r.center(30.0 * k, (tall - 1.0).min(30.0 * k));
             let on = d == st.day;
             if on {
                 ui.p.fill(q, q.h / 2.0, c.accent);
@@ -623,7 +624,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
             } else {
                 c.text
             };
-            ui.center(&d.d.to_string(), q, 12.0, 600, ink);
+            ui.center(&d.d.to_string(), q, 12.0 * k, 600, ink);
             if !on && !st.agenda(d).is_empty() {
                 ui.p.circle(q.right() - 4.0, q.y + 5.0, 1.8, c.accent);
             }
@@ -637,16 +638,16 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     }
     let line = a.cut_left(41.0);
     ui.p.fill(rect(line.cx() - 0.5, line.y + 4.0, 1.0, line.h - 8.0), 0.5, c.track);
-    let mut top = a.cut_top(26.0);
+    let mut top = a.cut_top(26.0 * k);
     if st.day != today {
         let w = ui.p.measure(tr("Today"), 13.0, 600) + 26.0;
         ui.button(top.cut_right(w), None, tr("Today"), Kind::Normal, Act::Day(today));
         top.cut_right(8.0);
     }
     let day = if st.day == today { tr("Today").to_string() } else { capital(&long_date(st.day)) };
-    ui.text(&day, top, 15.0, 600, c.text);
+    ui.text(&day, top, 15.0 * k, 600, c.text);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
-    ui.field(a.cut_bottom(36.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+    ui.field(a.cut_bottom(36.0 * k), Field::Agenda, hint, Some(g::ADD), 13.0);
     a.cut_top(6.0);
     a.cut_bottom(4.0);
     let mut tall = 0.0;

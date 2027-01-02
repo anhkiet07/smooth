@@ -44,6 +44,8 @@ pub enum Msg {
     Desktop((smooth_core::groups::Contents, Vec<(String, String)>)),
     /// A click on the groups of apps on the desktop.
     Group(os::desk::Click),
+    /// The same among the stacks.
+    Stack(os::desk::Click),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.

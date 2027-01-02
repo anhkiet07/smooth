@@ -86,6 +86,7 @@ impl App {
                 }
             }
             Act::Ungroup(app) => self.set(|c| c.look.take_out(&app)),
+            Act::Stack(id) => self.spread(id),
             Act::DropGroup(id) => self.set(|c| c.look.groups.retain(|g| g.id != id)),
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
@@ -488,6 +489,7 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::Hello => self.hello(),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());

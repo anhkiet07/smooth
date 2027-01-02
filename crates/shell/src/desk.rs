@@ -46,7 +46,7 @@ pub fn face(gfx: &Gfx, st: &State, screen: (i32, i32, i32, i32), scale: f32) -> 
         (part(time, rect(0.0, 38.0, WIDTH, 270.0), 208.0, 700, 2.4)?, Cut { bezel: px(9.0), depth: px(9.0), line: px(1.3), milk: 0.24, tone: CLEAR, haze: 0, shadow: px(9.0) }),
     ];
     let at = (screen.0 + (screen.2 - w as i32) / 2, screen.1 + (screen.3 as f32 * DOWN) as i32);
-    Ok(Face { at, size: (w as usize, h as usize), screen, parts: Arc::new(parts), ink: None })
+    Ok(Face { at, size: (w as usize, h as usize), screen, parts: Arc::new(parts), ink: None, sprites: vec![], time: Default::default() })
 }
 
 /// A small tile is a square of this size, a wide one takes two of them.
@@ -64,10 +64,10 @@ pub fn tiles(st: &State) -> Vec<(What, Rect)> {
     if !st.cfg.look.desk_widgets {
         return vec![];
     }
-    let battery = What::Quick(crate::state::Quick::Main);
+    let battery = What::Quick(crate::state::Quick::Power);
     let middle = [(on.calendar, What::Calendar), (on.battery && st.battery.is_some(), battery)];
     let load = What::Widget(Island::Cpu);
-    let rows = [(vec![(on.weather, What::Weather)], TILE), (middle.into(), TILE), (vec![(on.load, load)], TILE * 0.78), (vec![(on.music, What::Home)], TILE * 0.72)];
+    let rows = [(vec![(on.weather, What::Weather)], TILE), (middle.into(), TILE), (vec![(on.load, load)], TILE * 0.78), (vec![(on.music, What::Player)], TILE * 0.72)];
     let (mut v, mut y) = (vec![], EDGE);
     for (row, h) in rows {
         let row: Vec<_> = row.into_iter().filter(|t| t.0).collect();
@@ -102,18 +102,20 @@ pub fn hit(st: &State, x: f32, y: f32) -> Option<Act> {
         return Some(Act::Open(What::Widget(loads(st)[n].0)));
     }
     // A little more than what is drawn, as a finger would want it.
-    let toggle = what == What::Home && st.track.is_some() && button(r).inset(-8.0, -8.0).contains(x, y);
+    let toggle = what == What::Player && st.track.is_some() && button(r).inset(-8.0, -8.0).contains(x, y);
     Some(if toggle { Act::Media(smooth_platform::media::Cmd::Toggle) } else { Act::Open(what) })
 }
 /// Where the window of the tiles begins, in pixels.
-fn corner(screen: (i32, i32, i32, i32), scale: f32) -> (i32, i32) {
-    let left = WIDE + EDGE + RIGHT;
-    (screen.0 + screen.2 - (left * scale) as i32, screen.1 + (screen.3 as f32 * DOWN) as i32 - ((EDGE - 14.0) * scale) as i32)
+fn corner(st: &State, screen: (i32, i32, i32, i32), scale: f32) -> (i32, i32) {
+    // Stacks have the right edge, as on a Mac.
+    let x = if st.cfg.look.stacks() { ((RIGHT - EDGE) * scale) as i32 } else { screen.2 - ((WIDE + EDGE + RIGHT) * scale) as i32 };
+    (screen.0 + x, screen.1 + (screen.3 as f32 * DOWN) as i32 - ((EDGE - 14.0) * scale) as i32)
 }
-/// Where the tile about the computer is on the screen, in units: what it opens stands beside it.
-pub fn load_place(st: &State, screen: (i32, i32, i32, i32), scale: f32) -> Option<Rect> {
-    let (x, y) = corner(screen, scale);
-    let r = tiles(st).into_iter().find(|t| matches!(t.0, What::Widget(_)))?.1;
+/// Where the tile that opens this is on the screen, in units.
+pub fn place(st: &State, screen: (i32, i32, i32, i32), scale: f32, what: &What) -> Option<Rect> {
+    let (x, y) = corner(st, screen, scale);
+    // One tile stands for all that the computer has to tell.
+    let r = tiles(st).into_iter().find(|t| t.0 == *what || matches!((&t.0, what), (What::Widget(_), What::Widget(_))))?.1;
     Some(r.offset((x - screen.0) as f32 / scale, (y - screen.1) as f32 / scale))
 }
 /// What is on the desktop and not under something. `covered` is asked about parts of the screen: left, top, right, bottom.
@@ -129,11 +131,11 @@ pub fn seen(st: &State, screen: (i32, i32, i32, i32), scale: f32, covered: impl 
         seen.clock = free(top, rect(-260.0, 14.0, 520.0, 244.0));
     }
     for (what, r) in tiles(st) {
-        let free = free(corner(screen, scale), r);
+        let free = free(corner(st, screen, scale), r);
         match what {
             What::Weather => seen.weather = free,
             What::Calendar => seen.calendar = free,
-            What::Home => seen.music = free,
+            What::Player => seen.music = free,
             What::Widget(_) => seen.load = free,
             _ => seen.battery = free,
         }
@@ -158,6 +160,20 @@ pub fn sheet(gfx: &Gfx, st: &State, tiles: &[Rect], scale: f32) -> Result<Glass>
     let tone = ([t.r, t.g, t.b], (st.cfg.look.tint * 0.72).clamp(0.3, 0.7));
     Ok(Arc::new(vec![(mask, Cut { bezel: s(15.0), depth: s(15.0), line: s(1.0), milk: 0.03, tone, haze: s(9.0) as usize, shadow: s(9.0) })]))
 }
+/// All that the tiles say. As long as it is the same they need not be drawn again; colors, letters and settings are not in it.
+pub fn told(st: &State) -> String {
+    let parts = tiles(st).into_iter().map(|(what, _)| match what {
+        What::Weather => format!("{:?}", st.weather),
+        What::Calendar => format!("{:?} {:?}", st.today(), planned(st)),
+        What::Player => {
+            let cover = st.cover.as_ref().map(|c| std::rc::Rc::as_ptr(&c.1));
+            format!("{:?} {cover:?}", st.track.as_ref().map(|t| (&t.title, &t.artist, t.playing)))
+        }
+        What::Widget(_) => format!("{:?}", loads(st)),
+        _ => format!("{:?}", st.battery),
+    });
+    parts.collect::<Vec<_>>().join("\n")
+}
 pub fn widgets(gfx: &Gfx, st: &State, glass: &Glass, screen: (i32, i32, i32, i32), scale: f32) -> Result<Face> {
     let tiles = tiles(st);
     let (w, h) = extent(&tiles.iter().map(|t| t.1).collect::<Vec<_>>());
@@ -168,13 +184,13 @@ pub fn widgets(gfx: &Gfx, st: &State, glass: &Glass, screen: (i32, i32, i32, i32
             match what {
                 What::Weather => weather(p, st, a),
                 What::Calendar => calendar(p, st, a),
-                What::Home => music(p, st, a, button(r)),
+                What::Player => music(p, st, a, button(r)),
                 What::Widget(_) => load(p, st, a),
                 _ => battery(p, st, a),
             }
         }
     })?;
-    Ok(Face { at: corner(screen, scale), size: (size.0 as usize, size.1 as usize), screen, parts: glass.clone(), ink: Some(ink) })
+    Ok(Face { at: corner(st, screen, scale), size: (size.0 as usize, size.1 as usize), screen, parts: glass.clone(), ink: Some(ink), sprites: vec![], time: Default::default() })
 }
 
 /// How many groups stand next to each other, as long as there is room below.
@@ -234,7 +250,7 @@ pub fn group_face(gfx: &Gfx, st: &State, glass: &Glass, screen: (i32, i32, i32, 
     let ink = gfx.offscreen(size.0, size.1, scale, |p| tiles.iter().for_each(|(id, r)| group(p, st, *id, *r)))?;
     let (x, y) = stand(units);
     let at = (screen.0 + (x * scale) as i32, screen.1 + (y * scale) as i32);
-    Ok(Face { at, size: (size.0 as usize, size.1 as usize), screen, parts: glass.clone(), ink: Some(ink) })
+    Ok(Face { at, size: (size.0 as usize, size.1 as usize), screen, parts: glass.clone(), ink: Some(ink), sprites: vec![], time: Default::default() })
 }
 fn group(p: &Painter, st: &State, id: u32, r: Rect) {
     let Some(g) = st.group(id) else { return };
@@ -286,13 +302,16 @@ fn weather(p: &Painter, st: &State, mut a: Rect) {
         say(p, &degrees(st, *t), rect(r.x, r.y + 41.0, r.w, 18.0), 13.0, 600, c.text, Align::Center);
     }
 }
+/// What is next today. What is over is of no use any more.
+fn planned(st: &State) -> Vec<(i64, i64, String, String, Option<usize>)> {
+    st.agenda(st.today()).into_iter().filter(|e| e.1.max(e.0 + 60) > st.now).take(if st.cfg.look.desk_clock { 3 } else { 2 }).collect()
+}
 fn calendar(p: &Painter, st: &State, mut a: Rect) {
     let c = &st.pal;
     let day = st.today();
     // The big clock already says which day it is.
     let told = st.cfg.look.desk_clock;
-    // What is over is of no use any more.
-    let next: Vec<_> = st.agenda(day).into_iter().filter(|e| e.1.max(e.0 + 60) > st.now).take(if told { 3 } else { 2 }).collect();
+    let next = planned(st);
     if told && next.is_empty() {
         return this_month(p, st, a);
     }
@@ -461,7 +480,7 @@ mod tests {
         let mut st = state();
         let r = tiles(&st).last().unwrap().1;
         let b = button(r);
-        assert!(matches!(hit(&st, b.cx(), b.cy()), Some(Act::Open(What::Home))));
+        assert!(matches!(hit(&st, b.cx(), b.cy()), Some(Act::Open(What::Player))));
         let (app, title, artist) = Default::default();
         st.track = Some(smooth_platform::media::Track {
             app,
@@ -478,7 +497,7 @@ mod tests {
             sources: 1,
         });
         assert!(matches!(hit(&st, b.cx(), b.cy()), Some(Act::Media(_))));
-        assert!(matches!(hit(&st, r.x + 20.0, r.cy()), Some(Act::Open(What::Home))));
+        assert!(matches!(hit(&st, r.x + 20.0, r.cy()), Some(Act::Open(What::Player))));
         assert!(hit(&st, 1.0, 1.0).is_none());
     }
     #[test]

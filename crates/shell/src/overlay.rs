@@ -6,10 +6,11 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
+use smooth_compose::glass::{fade, ui_color};
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
-use smooth_core::color::rgb;
+use smooth_core::color::{rgb, Color};
 use smooth_core::config::{Edge, Island, PillShape};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
@@ -22,6 +23,7 @@ use windows::core::*;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
+use windows_numerics::Vector2;
 
 /// Something open on a screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +47,8 @@ pub struct Cargo {
     pub to: Option<Landing>,
 }
 
+/// How dark the desktop gets behind what a widget opens.
+const SHADE: f32 = 0.42;
 /// How much room the three buttons of a window take in its corner.
 const BUTTONS: f32 = 148.0;
 /// The drawer in the upper right corner, or on its way there with its lower edge at `low`.
@@ -63,15 +67,15 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 }
 
 /// Whether a panel that could grow out of an island opens beside the bar instead. Start does when the pill is at
-/// another edge than its button.
+/// another edge than its button, and all do that are opened by a widget on the desktop.
 pub fn floats(st: &State, w: &What) -> bool {
-    panel_owner(w).is_some() && (st.cfg.bar.floating_panels || matches!(w, What::Start) && st.cfg.bar.pill_apart())
+    panel_owner(w).is_some() && (st.central || st.cfg.bar.floating_panels || matches!(w, What::Start) && st.cfg.bar.pill_apart())
 }
 
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Hello(_) | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -187,6 +191,11 @@ pub struct Overlay {
     /// What is being dragged out of the stash.
     held: Option<Held>,
     region: Vec<(i32, i32, i32, i32, i32)>,
+    /// The widget on the desktop that what is open came out of. It goes back there.
+    tile: Option<Rect>,
+    /// What darkens the desktop behind that, and whether it does.
+    shade: SpriteVisual,
+    dim: bool,
     pub side: Side,
     /// The pill is out without the others, so it takes the middle of the screen.
     alone: bool,
@@ -217,6 +226,11 @@ impl Overlay {
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let shade = c.CreateSpriteVisual()?;
+        shade.SetSize(Vector2 { X: m.w as f32, Y: m.h as f32 })?;
+        shade.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color::BLACK))?)?;
+        shade.SetOpacity(0.0)?;
+        root.Children()?.InsertAtBottom(&shade)?;
         let glow = st.pal.accent;
         let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
         root.Children()?.InsertAtTop(&touch.visual)?;
@@ -256,6 +270,9 @@ impl Overlay {
             shot_flight: None,
             held: None,
             region: vec![],
+            tile: None,
+            shade,
+            dim: false,
             side: Side::Here,
             alone: false,
             unseen: false,
@@ -475,10 +492,9 @@ impl Overlay {
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
+                _ if st.central => layout::middle(cx.ctx, s),
                 What::Drawer(_) => drawer_at(cx.ctx, s, shown.drawer),
                 What::Group(_) => layout::beside(st, cx.ctx, p.from, s, 10.0),
-                // From a tile on the desktop, away from any bar.
-                What::Widget(_) if p.from.y > layout::STRIP && p.from.bottom() < cx.ctx.h - layout::strip(st) => layout::beside(st, cx.ctx, p.from, s, 10.0),
                 w if floats(st, w) => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
@@ -486,16 +502,28 @@ impl Overlay {
         let from = |p: &Option<Panel>| p.as_ref().map(|p| layout::edge_at(st, cx.ctx, p.from.cy()));
         let pop = floating(&panel, false);
         self.pop_edge = from(&pop).unwrap_or(self.pop_edge);
-        let (pop_foot, tip_foot) = (foot(self.pop_edge), foot(from(&tip).unwrap_or(st.cfg.bar.edge)));
+        let (pop_foot, tip_foot) = (if st.central { (0.5, 0.5) } else { foot(self.pop_edge) }, foot(from(&tip).unwrap_or(st.cfg.bar.edge)));
         let slots = [(&mut self.pop, pop, pop_foot), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, tip_foot)];
+        let central = |w: &What| st.central && !matches!(w, What::Menu(_) | What::Tip(_));
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
+                    if !matches!(p.what, What::Menu(_) | What::Tip(_)) {
+                        self.tile = central(&p.what).then_some(p.from);
+                    }
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
                     s.update(&cx, &p.what, r, dirty, if jump || shown.drawer.is_some() { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
+                }
+                (None, Some(p)) if central(&p.what) => {
+                    let r = rect_of(&p);
+                    let mut s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                    s.grow(&cx, p.from, motion.panel())?;
+                    self.tile = Some(p.from);
+                    *slot = Some(s);
                 }
                 (None, Some(p)) if matches!(p.what, What::Drawer(_)) => {
                     let r = rect_of(&p);
@@ -521,6 +549,12 @@ impl Overlay {
                 }
                 (Some(_), None) => {
                     let mut s = slot.take().unwrap();
+                    let tile = if matches!(s.what, What::Menu(_) | What::Tip(_)) { None } else { self.tile.take() };
+                    if let Some(to) = tile {
+                        s.shrink(&cx, to, motion.retreat())?;
+                        self.leaving.push((s, None));
+                        continue;
+                    }
                     if matches!(s.what, What::Drawer(_)) {
                         let r = s.rect;
                         s.slide(&cx, rect(r.x, -r.h, r.w, r.h), motion.retreat())?;
@@ -530,6 +564,10 @@ impl Overlay {
                 }
                 (None, None) => {}
             }
+        }
+        let dim = self.tile.is_some();
+        if std::mem::replace(&mut self.dim, dim) != dim {
+            fade(&self.shade, None, if dim { SHADE } else { 0.0 }, motion.popover() * 2, Duration::ZERO)?;
         }
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
         if self.cargo.is_none() {
@@ -1168,6 +1206,11 @@ mod tests {
             }
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
             assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
+        }
+        // So does what a widget on the desktop opens.
+        st.central = true;
+        for what in [What::Home, What::Quick(Quick::Main)] {
+            assert!(floats(&st, &what) && grows_from(&st, &what).is_none());
         }
     }
     #[test]

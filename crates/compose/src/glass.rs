@@ -593,6 +593,15 @@ impl Glass {
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
         zoom(&self.root, None, 0.96, time)
     }
+    /// Gone in `time`, but not before `wait` is over: until then it goes back to where it came from.
+    pub fn go_out(&self, wait: Duration, time: Duration) -> Result<()> {
+        if time.is_zero() || !self.visible() {
+            return self.hide();
+        }
+        self.visible.set(false);
+        self.fade_until.set(Some(Instant::now() + wait + time));
+        fade(&self.root, None, 0.0, time, wait)
+    }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {
         self.fade_until.get().is_some()

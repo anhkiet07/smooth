@@ -215,12 +215,16 @@ pub struct Look {
     pub album_colour: bool,
     /// The day and the time in glass letters on the wallpaper of the main screen.
     pub desk_clock: bool,
+    /// A greeting, written by hand in the pill after signing in.
+    pub hello: bool,
     /// Weather, calendar, battery, load and music in glass on the wallpaper.
     pub desk_widgets: bool,
     /// Which of them.
     pub tiles: Tiles,
     /// Groups of apps and files in glass tiles, in place of the icons on the desktop.
     pub desk_groups: bool,
+    /// As stacks at the right edge instead, without glass.
+    pub desk_stacks: bool,
     pub groups: Vec<crate::groups::Group>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -554,9 +558,11 @@ impl Default for Look {
             marquee: true,
             album_colour: true,
             desk_clock: false,
+            hello: false,
             desk_widgets: false,
             tiles: Tiles::default(),
             desk_groups: false,
+            desk_stacks: false,
             groups: vec![],
         }
     }

@@ -31,6 +31,10 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    /// Only the music, out of its widget on the desktop.
+    Player,
+    /// A greeting, written by hand.
+    Hello(&'static str),
     Start,
     Code,
     /// What was copied, to choose from.
@@ -310,6 +314,8 @@ pub enum Act {
     Group(String, Option<u32>),
     Ungroup(String),
     DropGroup(u32),
+    /// Spread a stack on the desktop, or gather it.
+    Stack(u32),
     StartPin(String, bool),
     Uninstall(String),
     HideApp(String),
@@ -407,6 +413,8 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    /// Greet by hand in the pill, or end that.
+    Hello,
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -642,6 +650,8 @@ pub struct State {
     pub marks: Vec<u64>,
     /// The page with Claude is being pulled to this height.
     pub stretch: Option<f32>,
+    /// What is open came from a widget on the desktop, and stands in the middle of the screen.
+    pub central: bool,
     /// A box is being drawn around things of the stash.
     pub sweeping: bool,
     pub day: Date,
@@ -652,6 +662,8 @@ pub struct State {
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub desktop: smooth_core::groups::Contents,
+    /// The stack on the desktop that is spread.
+    pub stack: Option<u32>,
     /// The group whose name is in the field.
     pub naming: u32,
     pub results: Vec<Hit>,
@@ -837,6 +849,7 @@ impl State {
             marks: vec![],
             sweeping: false,
             stretch: None,
+            central: false,
             day: Date::of(now),
             month: false,
             pull: 0.0,
@@ -844,6 +857,7 @@ impl State {
             drafts: Default::default(),
             field: None,
             desktop: Default::default(),
+            stack: None,
             naming: 0,
             results: vec![],
             clips: vec![],

@@ -1,5 +1,6 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
+pub mod big;
 pub mod bot;
 pub mod clips;
 pub mod drawer;
@@ -53,7 +54,9 @@ pub fn title(st: &State, w: &What) -> String {
     use smooth_core::i18n::tr;
     match w {
         What::Home => tr("Home").into(),
+        What::Player => tr("Music").into(),
         What::Start => tr("Start").into(),
+        What::Hello(t) => (*t).into(),
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
@@ -91,6 +94,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | WEATHER | SOUND | NET | POWER,
+        What::Player => MEDIA | TIMER | ICONS | SOUND,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
@@ -105,7 +109,7 @@ pub fn topics(w: &What) -> u32 {
         What::Group(_) => APPS | ICONS | EDIT | VIEW,
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
-        What::Tip(_) => 0,
+        What::Tip(_) | What::Hello(_) => 0,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
@@ -175,11 +179,14 @@ pub fn key(st: &State, w: &What) -> Key {
 /// Size in units of the interface, before scaling.
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
+        w if big::is(st, w) => big::size(ctx),
+        What::Player => big::size(ctx),
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home if st.cfg.home.pages => (island::SIZE.0.min(ctx.w - 24.0), island::height(st).min(ctx.h - 24.0)),
         What::Home => home::size(st, ctx),
         What::Calendar => home::calendar_size(st, ctx),
         What::Start => start::size(st, ctx),
+        What::Hello(t) => welcome::hand_size(t),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
         What::Shot => clips::shot_size(st),
@@ -239,13 +246,14 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
-        What::Widget(_) | What::Weather | What::Calendar | What::Windows(_) | What::Group(_) => 24.0,
+        What::Widget(_) | What::Weather | What::Calendar | What::Player | What::Windows(_) | What::Group(_) => 24.0,
         _ => 28.0,
     }
 }
 
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
+        w if big::is(ui.st, w) => big::draw(ui, w),
         What::Island(i) => bar::draw(ui, *i),
         What::Home => {
             bar::mark(ui);
@@ -256,7 +264,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         What::Calendar => home::calendar_panel(ui),
+        What::Player => {}
         What::Start => start::draw(ui),
+        What::Hello(t) => welcome::hand(ui, t),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
         What::Shot => clips::shot(ui),
@@ -283,6 +293,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
         What::Home => home::body(ui),
+        What::Calendar => {
+            island::agenda(ui, true);
+        }
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
         What::Drawer(Quick::Main) => {}

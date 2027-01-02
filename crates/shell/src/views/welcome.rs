@@ -1,9 +1,10 @@
 //! The first run: three short questions and nothing else.
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Edge, Theme};
 use smooth_core::i18n::tr;
-use smooth_core::{rect, Rect};
+use smooth_core::{rect, script, Rect};
 use std::rc::Rc;
 
 pub const SIZE: (f32, f32) = (520.0, 400.0);
@@ -92,4 +93,32 @@ pub fn mark(ui: &Ui, r: Rect) {
     for (i, col) in [c.accent, c.accent.mix(c.text, 0.55), c.accent.mix(c.text, 0.55), c.accent].into_iter().enumerate() {
         ui.p.fill(rect(r.x + (i % 2) as f32 * (s + gap), r.y + (i / 2) as f32 * (s + gap), s, s), s * 0.38, col);
     }
+}
+
+/// The colours a greeting is written in, from its first letter to the last: the accent and its opposite between two lights.
+pub fn ink(c: &Palette) -> [Color; 4] {
+    let soft = |a: Color| a.mix(c.text, if c.dark { 0.45 } else { 0.15 });
+    let a = c.accent;
+    [c.text, soft(a), soft(Color { r: a.b, g: a.g, b: a.r, a: 1.0 }), c.text]
+}
+/// What to say at this time of day. Who starts a computer at night is not told to sleep well.
+pub fn greeting(st: &State) -> &'static str {
+    match smooth_core::date::minutes(st.now) / 60 {
+        5..=11 => "good morning",
+        12..=17 => "good afternoon",
+        18..=22 => "good evening",
+        _ => "hello",
+    }
+}
+/// How large the letters are, and how much room is around them.
+const HAND: f32 = 0.27;
+const AROUND: (f32, f32) = (40.0, 26.0);
+pub fn hand_size(t: &str) -> (f32, f32) {
+    let (w, h) = script::write(t).size;
+    ((w * HAND + AROUND.0 * 2.0).ceil(), (h * HAND + AROUND.1 * 2.0).ceil())
+}
+pub fn hand(ui: &mut Ui, t: &'static str) {
+    let a = ui.p.area();
+    ui.out.hand = Some((a.inset(AROUND.0, AROUND.1), t));
+    ui.spot(a, t, 0.0, Act::Hello);
 }
